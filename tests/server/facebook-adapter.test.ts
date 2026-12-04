@@ -405,6 +405,7 @@ describe('FacebookMarketplaceAdapter & hub sorting', () => {
       bidCount: null,
       buyNowPrice: null,
       thumbnailUrl: 'https://scontent.xx.fbcdn.net/fb-1.jpg',
+      photoUrls: ['https://scontent.xx.fbcdn.net/fb-1.jpg'],
       conditionLabel: 'used_like_new',
       locationLabel: 'Seattle, WA',
       listedAt: new Date(1732233600 * 1000).toISOString(),
@@ -1629,6 +1630,125 @@ describe('FacebookMarketplaceAdapter & hub sorting', () => {
     const fastMax = await runWithProfile('fast', 0.999999, true);
     expect(fastMax.initialSleeps).toEqual([2500]);
     expect(fastMax.loadMoreSleeps).toEqual([2500]);
+
+    await bsm.shutdown();
+  });
+
+  it('populates photoUrls from primary_listing_photo.image.uri without navigating to Listing detail pages', async () => {
+    const scripted = createScriptedFacebookTransport({
+      stepsByUrl: () => ({
+        html: wrapRelayHtml({
+          require: [
+            [
+              'ScheduledServerJS',
+              'handle',
+              null,
+              [
+                {
+                  __bbox: {
+                    require: [
+                      [
+                        'RelayPrefetchedStreamCache',
+                        'next',
+                        [],
+                        [
+                          'adp_MarketplaceSearchQuery',
+                          {
+                            __bbox: {
+                              result: {
+                                data: {
+                                  marketplace_search: {
+                                    feed_units: {
+                                      edges: [
+                                        {
+                                          node: {
+                                            __typename: 'MarketplaceFeedListingStory',
+                                            listing: {
+                                              id: 'fb-photo-1',
+                                              marketplace_listing_title: 'With primary photo',
+                                              listing_price: { amount: '55.00', currency: 'USD' },
+                                              is_sold: false,
+                                              is_pending: false,
+                                              primary_listing_photo: {
+                                                image: {
+                                                  uri: 'https://scontent.xx.fbcdn.net/fb-photo-1.jpg',
+                                                },
+                                              },
+                                            },
+                                          },
+                                        },
+                                        {
+                                          node: {
+                                            __typename: 'MarketplaceFeedListingStory',
+                                            listing: {
+                                              id: 'fb-photo-2',
+                                              marketplace_listing_title: 'Without primary photo',
+                                              listing_price: { amount: '35.00', currency: 'USD' },
+                                              is_sold: false,
+                                              is_pending: false,
+                                              primary_listing_photo: null,
+                                            },
+                                          },
+                                        },
+                                      ],
+                                      page_info: { end_cursor: null, has_next_page: false },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        ],
+                      ],
+                    ],
+                  },
+                },
+              ],
+            ],
+          ],
+        }),
+      }),
+    });
+
+    const bsm = new BrowserSessionManager({
+      dataDir: createTempDir(),
+      getBrowserChannel: () => 'chrome',
+      transport: scripted.transport,
+    });
+    const adapter = createFacebookAdapter({
+      browserSessionManager: bsm,
+      sleep: async () => undefined,
+    });
+    const filters = {
+      ...createDefaultUnifiedFilter(),
+      facebookLocationSlugs: ['seattle'],
+    };
+    const context = makeContext({
+      settings: {
+        ...createDefaultAppSettings(),
+        facebookCityHubs: [{ slug: 'seattle', label: 'Seattle, WA', enabled: true }],
+      },
+    });
+    const translation = adapter.translateFilters('jacket', filters, 'relevance', context);
+
+    const res = await adapter.executeInitial({
+      keywords: 'jacket',
+      unifiedFilters: filters,
+      sortOrder: 'relevance',
+      translation,
+      context,
+    });
+
+    expect(res.runStatus).toBe('success');
+    expect(res.listings).toHaveLength(2);
+    expect(scripted.gotoUrls).toHaveLength(1);
+    expect(scripted.gotoUrls[0]).toContain('/marketplace/seattle/search/');
+
+    expect(res.listings[0]!.thumbnailUrl).toBe('https://scontent.xx.fbcdn.net/fb-photo-1.jpg');
+    expect(res.listings[0]!.photoUrls).toEqual(['https://scontent.xx.fbcdn.net/fb-photo-1.jpg']);
+
+    expect(res.listings[1]!.thumbnailUrl).toBeNull();
+    expect(res.listings[1]!.photoUrls).toBeUndefined();
 
     await bsm.shutdown();
   });

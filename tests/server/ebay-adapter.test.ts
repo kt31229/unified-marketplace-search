@@ -540,4 +540,87 @@ describe('eBay Buy Browse API adapter — OAuth, execution, normalization, and p
     expect(res.errorMessage).toContain('12001');
     expect(res.errorMessage).toContain('Invalid filter value');
   });
+
+  it('populates photoUrls from primary and additional images, deduplicates, and caps at 4 while preserving thumbnailUrl', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://api.ebay.com/identity/v1/oauth2/token') {
+        return new Response(JSON.stringify({ access_token: 'tok', expires_in: 7200 }), {
+          status: 200,
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          total: 3,
+          itemSummaries: [
+            {
+              itemId: 'v1|photo-1|0',
+              title: 'Multi-photo jacket',
+              itemWebUrl: 'https://www.ebay.com/itm/photo-1',
+              price: { value: '45.00', currency: 'USD' },
+              buyingOptions: ['FIXED_PRICE'],
+              image: { imageUrl: 'https://i.ebayimg.com/images/g/1/s-l500.jpg' },
+              thumbnailImages: [{ imageUrl: 'https://i.ebayimg.com/images/g/1/s-l225.jpg' }],
+              additionalImages: [
+                { imageUrl: 'https://i.ebayimg.com/images/g/1/s-l500.jpg' },
+                { imageUrl: 'https://i.ebayimg.com/images/g/2/s-l500.jpg' },
+                { imageUrl: 'https://i.ebayimg.com/images/g/3/s-l500.jpg' },
+              ],
+              additionalImageUrls: [
+                'https://i.ebayimg.com/images/g/2/s-l500.jpg',
+                'https://i.ebayimg.com/images/g/4/s-l500.jpg',
+                'https://i.ebayimg.com/images/g/5/s-l500.jpg',
+              ],
+            },
+            {
+              itemId: 'v1|photo-2|0',
+              title: 'Thumbnail-only jacket',
+              itemWebUrl: 'https://www.ebay.com/itm/photo-2',
+              price: { value: '30.00', currency: 'USD' },
+              buyingOptions: ['FIXED_PRICE'],
+              thumbnailImages: [{ imageUrl: 'https://i.ebayimg.com/images/g/thumb/s-l225.jpg' }],
+            },
+            {
+              itemId: 'v1|photo-3|0',
+              title: 'No-photo jacket',
+              itemWebUrl: 'https://www.ebay.com/itm/photo-3',
+              price: { value: '20.00', currency: 'USD' },
+              buyingOptions: ['FIXED_PRICE'],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const adapter = createEbayAdapter({ fetchImpl: fetchMock });
+    const settings = createDefaultAppSettings();
+    const filters = createDefaultUnifiedFilter(settings);
+    const translation = adapter.translateFilters('jacket', filters, 'relevance', { settings });
+
+    const res = await adapter.executeInitial({
+      keywords: 'jacket',
+      unifiedFilters: filters,
+      sortOrder: 'relevance',
+      translation,
+      context: { settings, ebayCredentials: VALID_CREDS },
+    });
+
+    expect(res.runStatus).toBe('success');
+    expect(res.listings).toHaveLength(3);
+
+    expect(res.listings[0]!.thumbnailUrl).toBe('https://i.ebayimg.com/images/g/1/s-l500.jpg');
+    expect(res.listings[0]!.photoUrls).toEqual([
+      'https://i.ebayimg.com/images/g/1/s-l500.jpg',
+      'https://i.ebayimg.com/images/g/2/s-l500.jpg',
+      'https://i.ebayimg.com/images/g/3/s-l500.jpg',
+      'https://i.ebayimg.com/images/g/4/s-l500.jpg',
+    ]);
+
+    expect(res.listings[1]!.thumbnailUrl).toBe('https://i.ebayimg.com/images/g/thumb/s-l225.jpg');
+    expect(res.listings[1]!.photoUrls).toEqual(['https://i.ebayimg.com/images/g/thumb/s-l225.jpg']);
+
+    expect(res.listings[2]!.thumbnailUrl).toBeNull();
+    expect(res.listings[2]!.photoUrls).toBeUndefined();
+  });
 });

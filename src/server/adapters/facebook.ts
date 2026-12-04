@@ -22,6 +22,7 @@ import type {
 } from '../browser-session-manager.ts';
 import { applyPostFilters } from './post-filter.ts';
 import {
+  collectPhotoUrls,
   createTimeoutRace,
   defaultSleep,
   formatRetryFailureMessage,
@@ -470,6 +471,8 @@ function normalizeFacebookEdge(
   const city = item.location?.reverse_geocode?.city?.trim() ?? '';
   const state = item.location?.reverse_geocode?.state?.trim() ?? '';
   const locationLabel = [city, state].filter(Boolean).join(', ') || null;
+  const thumbnailUrl = item.primary_listing_photo?.image?.uri ?? null;
+  const photoUrls = collectPhotoUrls([thumbnailUrl]);
 
   const candidate: Listing = {
     marketplace: 'facebook',
@@ -482,7 +485,8 @@ function normalizeFacebookEdge(
     listingFormat: 'fixed_price',
     bidCount: null,
     buyNowPrice: null,
-    thumbnailUrl: item.primary_listing_photo?.image?.uri ?? null,
+    thumbnailUrl,
+    ...(photoUrls ? { photoUrls } : {}),
     conditionLabel: item.condition ?? null,
     locationLabel,
     listedAt,
