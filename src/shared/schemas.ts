@@ -378,12 +378,28 @@ export type VisionSidecarStatus = z.infer<typeof VisionSidecarStatusSchema>;
 export const VisionSidecarHealthResponseSchema = VisionSidecarStatusSchema;
 export type VisionSidecarHealthResponse = VisionSidecarStatus;
 
+export const VisualIndexedImageStatusSchema = z.object({
+  id: z.string(),
+  relativePath: z.string(),
+  isSwatch: z.boolean(),
+  masked: z.boolean(),
+});
+
+export const VisualIndexedTargetSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  imageCount: z.number().int().nonnegative(),
+  swatchCount: z.number().int().nonnegative(),
+  images: z.array(VisualIndexedImageStatusSchema),
+});
+
 export const VisualIndexSummarySchema = z.object({
   totalImages: z.number().int().nonnegative(),
   indexedCount: z.number().int().nonnegative(),
   skippedCount: z.number().int().nonnegative(),
   removedCount: z.number().int().nonnegative(),
   elapsedMs: z.number().int().nonnegative(),
+  targets: z.array(VisualIndexedTargetSummarySchema).optional(),
 });
 
 export type VisualIndexSummary = z.infer<typeof VisualIndexSummarySchema>;

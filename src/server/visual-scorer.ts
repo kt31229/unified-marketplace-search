@@ -24,6 +24,7 @@ export interface VisualScorerOptions {
 export interface ScoreVisualBatchParams {
   listings: readonly Listing[];
   referenceTargetIds?: string[] | null;
+  clearExistingOnSkip?: boolean;
   signal?: AbortSignal;
 }
 
@@ -109,6 +110,21 @@ async function fetchPhotoBase64(
   }
 }
 
+function stripVisualMatch(listing: Listing): Listing {
+  if (!listing.visualMatch) {
+    return listing;
+  }
+  const { visualMatch: _removed, ...rest } = listing;
+  return rest;
+}
+
+function finalizeSkippedListings(
+  listings: readonly Listing[],
+  clearExistingOnSkip?: boolean,
+): Listing[] {
+  return clearExistingOnSkip ? listings.map(stripVisualMatch) : [...listings];
+}
+
 /**
  * Modular batch visual scorer that downloads Listing search-grid photos with bounded concurrency
  * and scores them against active Reference Targets via VisionSidecarManager.
@@ -144,7 +160,7 @@ export class VisualScorer {
 
     if (!this.visionSidecarManager.isInstalled()) {
       return {
-        listings: [...params.listings],
+        listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
         cacheHits: 0,
         cacheMisses: 0,
         visualStatus: {
@@ -163,7 +179,7 @@ export class VisualScorer {
 
     if (activeTargetIds && activeTargetIds.length === 0) {
       return {
-        listings: [...params.listings],
+        listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
         cacheHits: 0,
         cacheMisses: 0,
         visualStatus: {
@@ -176,7 +192,7 @@ export class VisualScorer {
     const discovered = discoverReferenceTargets(referenceDir);
     if (!discovered.exists || discovered.targets.length === 0) {
       return {
-        listings: [...params.listings],
+        listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
         cacheHits: 0,
         cacheMisses: 0,
         visualStatus: {
@@ -215,7 +231,11 @@ export class VisualScorer {
     }
 
     if (tasks.length === 0) {
-      return { listings: [...params.listings], cacheHits: 0, cacheMisses: 0 };
+      return {
+        listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
+        cacheHits: 0,
+        cacheMisses: 0,
+      };
     }
 
     const uncachedUrls = Array.from(uncachedUrlSet);
@@ -239,7 +259,11 @@ export class VisualScorer {
     }
 
     if (params.signal?.aborted) {
-      return { listings: [...params.listings], cacheHits, cacheMisses };
+      return {
+        listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
+        cacheHits,
+        cacheMisses,
+      };
     }
 
     const photosByListing = new Map<string, VisionSidecarScorePhotoInput[]>();
@@ -280,7 +304,11 @@ export class VisualScorer {
     }
 
     if (sidecarListings.length === 0) {
-      return { listings: [...params.listings], cacheHits, cacheMisses };
+      return {
+        listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
+        cacheHits,
+        cacheMisses,
+      };
     }
 
     const scoreResult = await this.visionSidecarManager.scoreBatch(
@@ -295,7 +323,7 @@ export class VisualScorer {
 
     if (!scoreResult.ok || !scoreResult.response) {
       return {
-        listings: [...params.listings],
+        listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
         cacheHits,
         cacheMisses,
         visualStatus: {
@@ -317,11 +345,7 @@ export class VisualScorer {
     const scoredListings = params.listings.map((listing) => {
       const match = resultsMap[listingVisualKey(listing)];
       if (!match) {
-        if (listing.visualMatch) {
-          const { visualMatch: _removed, ...rest } = listing;
-          return rest;
-        }
-        return listing;
+        return stripVisualMatch(listing);
       }
       const visualMatch: VisualMatch = {
         score: match.score,

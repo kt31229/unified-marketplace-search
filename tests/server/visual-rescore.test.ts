@@ -401,12 +401,116 @@ describe('POST /api/searches/:runId/rescore', () => {
     expect(executeInitial).toHaveBeenCalledTimes(1);
     expect(loadMore).toHaveBeenCalledTimes(1);
 
-    // 4. Unknown runId returns 404
+    // 4. Re-score with 0 active targets strips stale visualMatch from retained Listings
+    const rescoreEmpty = await app.app.request(`/api/searches/${runId}/rescore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ referenceTargetIds: [] }),
+    });
+    expect(rescoreEmpty.status).toBe(200);
+    const emptyBody = (await rescoreEmpty.json()) as {
+      listings: Listing[];
+      visualStatus?: { status: string };
+    };
+    expect(emptyBody.visualStatus?.status).toBe('no_targets');
+    expect(emptyBody.listings.every((l) => l.visualMatch === undefined)).toBe(true);
+
+    // 5. Unknown runId returns 404
     const missing = await app.app.request('/api/searches/missing-run/rescore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     });
     expect(missing.status).toBe(404);
+  });
+
+  it('clears existing visualMatch on rescore when sidecar fails', async () => {
+    const referenceImagesDir = createTempReferenceDir();
+    let shouldFail = false;
+
+    const scorer = new VisualScorer({
+      visionSidecarManager: {
+        isInstalled: () => true,
+        getStatus: async () => ({
+          status: 'ready',
+          gpuName: null,
+          cudaAvailable: false,
+          modelsLoaded: true,
+          idleTimeoutMinutes: 15,
+          indexImageCount: 1,
+          indexTargetCount: 1,
+          pipelineVersion: '1.0',
+          errorMessage: null,
+        }),
+        scoreBatch: async () => {
+          if (shouldFail) {
+            return {
+              ok: false,
+              status: {
+                status: 'error',
+                gpuName: null,
+                cudaAvailable: false,
+                modelsLoaded: false,
+                idleTimeoutMinutes: 15,
+                indexImageCount: 1,
+                indexTargetCount: 1,
+                pipelineVersion: '1.0',
+                errorMessage: 'Sidecar crashed',
+              },
+              response: null,
+            };
+          }
+          return {
+            ok: true,
+            status: {
+              status: 'ready',
+              gpuName: null,
+              cudaAvailable: false,
+              modelsLoaded: true,
+              idleTimeoutMinutes: 15,
+              indexImageCount: 1,
+              indexTargetCount: 1,
+              pipelineVersion: '1.0',
+              errorMessage: null,
+            },
+            response: {
+              results: {
+                'ebay:item-1': {
+                  score: 0.88,
+                  patchScore: 0.9,
+                  colorScore: 0.8,
+                  targetId: 't1',
+                  targetName: 't1',
+                  referenceImageId: 't1/ref.png',
+                  referenceImageRelativePath: 't1/ref.png',
+                  matchedPhotoUrl: 'https://images.example.com/item-1.jpg',
+                  matchedPhotoIndex: 0,
+                },
+              },
+            },
+          };
+        },
+      },
+      getSettings: () => ({
+        ...createDefaultAppSettings(),
+        referenceImagesDir,
+      }),
+      photoFetch: async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+    });
+
+    const first = await scorer.scoreBatch({
+      listings: [makeListing({ marketplaceListingId: 'item-1' })],
+      referenceTargetIds: ['t1'],
+    });
+    expect(first.listings[0]?.visualMatch?.score).toBe(0.88);
+
+    shouldFail = true;
+    const second = await scorer.scoreBatch({
+      listings: first.listings,
+      referenceTargetIds: ['t1'],
+      clearExistingOnSkip: true,
+    });
+    expect(second.visualStatus?.status).toBe('error');
+    expect(second.listings[0]?.visualMatch).toBeUndefined();
   });
 });

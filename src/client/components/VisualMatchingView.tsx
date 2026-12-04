@@ -23,6 +23,7 @@ export function VisualMatchingView({
   const [savingSelection, setSavingSelection] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [indexedImagePaths, setIndexedImagePaths] = useState<Set<string>>(() => new Set());
   const checkboxIdPrefix = useId();
 
   const loadTargets = useCallback(async () => {
@@ -63,7 +64,30 @@ export function VisualMatchingView({
         throw new Error(`Failed to rescan folder (${res.status})`);
       }
       const json = (await res.json()) as VisualTargetsResponse;
-      setData(json);
+      const indexedByPath = new Map<string, { masked: boolean; isSwatch: boolean }>();
+      for (const target of json.indexResult?.targets ?? []) {
+        for (const img of target.images) {
+          indexedByPath.set(img.relativePath, { masked: img.masked, isSwatch: img.isSwatch });
+        }
+      }
+      const mergedTargets =
+        indexedByPath.size > 0
+          ? json.targets.map((target) => {
+              const images = target.images.map((img) => {
+                const indexed = indexedByPath.get(img.relativePath);
+                return indexed
+                  ? { ...img, masked: indexed.masked, isSwatch: indexed.isSwatch }
+                  : img;
+              });
+              return {
+                ...target,
+                swatchCount: images.filter((img) => img.isSwatch).length,
+                images,
+              };
+            })
+          : json.targets;
+      setIndexedImagePaths(new Set(indexedByPath.keys()));
+      setData({ ...json, targets: mergedTargets });
       if (json.sidecarStatus) {
         setSidecarStatus(json.sidecarStatus);
       }
@@ -278,15 +302,30 @@ export function VisualMatchingView({
                           >
                             {img.filename}
                           </span>
-                          <span
-                            className={`shrink-0 rounded px-1 py-0.25 text-[9px] font-semibold ${
-                              img.isSwatch
+                          {(() => {
+                            const isIndexed = indexedImagePaths.has(img.relativePath);
+                            const badgeLabel = isIndexed
+                              ? img.masked
+                                ? 'Masked'
+                                : 'Unmasked (swatch)'
+                              : img.isSwatch
+                                ? 'Swatch'
+                                : 'Auto-mask';
+                            const badgeClass = isIndexed
+                              ? img.masked
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                              : img.isSwatch
                                 ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-200 text-slate-700'
-                            }`}
-                          >
-                            {img.isSwatch ? 'Swatch' : 'Auto-mask'}
-                          </span>
+                                : 'bg-slate-200 text-slate-700';
+                            return (
+                              <span
+                                className={`shrink-0 rounded px-1 py-0.25 text-[9px] font-semibold ${badgeClass}`}
+                              >
+                                {badgeLabel}
+                              </span>
+                            );
+                          })()}
                         </div>
                       </div>
                     );

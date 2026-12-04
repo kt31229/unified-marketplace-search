@@ -139,24 +139,15 @@ class VisionPipeline:
     ) -> EncodedFeatures:
         """Run Stage 1 (masking/swatch bypass), Stage 2 (DINOv2 patches), Stage 3 (CIELAB hist)."""
         rgb = image.convert("RGB")
-        if is_swatch_filename(filename_or_path):
-            w, h = rgb.size
-            full_mask = np.ones((h, w), dtype=np.float32)
-            patches = self.model_loader.extract_patch_embeddings(rgb, None)
-            lab_hist = compute_lab_histogram(rgb, full_mask)
-            return EncodedFeatures(
-                patch_features=patches,
-                lab_hist=lab_hist,
-                is_swatch=True,
-                masked=False,
-            )
+        bypass_mask = is_swatch_filename(filename_or_path)
+        raw_mask: np.ndarray | None = None
+        if not bypass_mask:
+            raw_mask = self.model_loader.predict_foreground_mask(rgb)
+            bypass_mask = should_bypass_mask(raw_mask, filename_or_path)
 
-        raw_mask = self.model_loader.predict_foreground_mask(rgb)
-        if should_bypass_mask(raw_mask, filename_or_path):
-            w, h = rgb.size
-            full_mask = np.ones((h, w), dtype=np.float32)
+        if bypass_mask:
             patches = self.model_loader.extract_patch_embeddings(rgb, None)
-            lab_hist = compute_lab_histogram(rgb, full_mask)
+            lab_hist = compute_lab_histogram(rgb, None)
             return EncodedFeatures(
                 patch_features=patches,
                 lab_hist=lab_hist,

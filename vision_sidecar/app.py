@@ -63,19 +63,16 @@ def _discover_reference_files(reference_dir: Path) -> list[tuple[Path, str, str,
     if not reference_dir.exists() or not reference_dir.is_dir():
         return []
     discovered: list[tuple[Path, str, str, str]] = []
-    for path in sorted(reference_dir.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
-            continue
-        rel = path.relative_to(reference_dir)
-        rel_posix = rel.as_posix()
-        parts = rel.parts
-        if len(parts) > 1:
-            target_id = parts[0]
-            target_name = parts[0]
-        else:
-            target_id = rel_posix
-            target_name = path.stem
-        discovered.append((path, rel_posix, target_id, target_name))
+    for entry in sorted(reference_dir.iterdir()):
+        if entry.is_file() and entry.suffix.lower() in IMAGE_EXTENSIONS:
+            rel_posix = entry.name
+            discovered.append((entry, rel_posix, rel_posix, entry.stem))
+        elif entry.is_dir():
+            for child in sorted(entry.iterdir()):
+                if child.is_file() and child.suffix.lower() in IMAGE_EXTENSIONS:
+                    rel_posix = f"{entry.name}/{child.name}"
+                    discovered.append((child, rel_posix, entry.name, entry.name))
+    discovered.sort(key=lambda item: item[1])
     return discovered
 
 
@@ -183,6 +180,7 @@ def create_app(
             )
             indexed_count += 1
 
+        store.reference_dir = str(ref_dir.resolve())
         store.save()
         targets = _build_targets_summary(list(store.entries.values()))
         elapsed_ms = int(round((time.perf_counter() - start) * 1000))
@@ -197,9 +195,14 @@ def create_app(
 
     @app.post("/score")
     def score_listings(req: ScoreRequest) -> dict[str, object]:
-        if not store.entries and req.referenceDir:
+        if req.referenceDir:
             ref_dir = Path(req.referenceDir)
-            if ref_dir.exists() and ref_dir.is_dir():
+            resolved_ref_dir = str(ref_dir.resolve())
+            if (
+                (not store.entries or store.reference_dir != resolved_ref_dir)
+                and ref_dir.exists()
+                and ref_dir.is_dir()
+            ):
                 index_references(IndexRequest(referenceDir=req.referenceDir, forceRebuild=False))
 
         active_set = set(req.activeTargetIds) if req.activeTargetIds is not None else None

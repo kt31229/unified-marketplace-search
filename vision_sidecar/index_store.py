@@ -99,6 +99,7 @@ class ReferenceIndexStore:
 
     def __init__(self, index_file: Path) -> None:
         self.index_file = index_file
+        self.reference_dir: str | None = None
         self.entries: dict[str, IndexedReferenceImage] = {}
         self._load()
 
@@ -111,6 +112,10 @@ class ReferenceIndexStore:
             return
         if not isinstance(raw, dict):
             return
+        raw_ref_dir = raw.get("referenceDir")
+        self.reference_dir = (
+            str(raw_ref_dir) if isinstance(raw_ref_dir, str) and raw_ref_dir else None
+        )
         records = raw.get("images", [])
         if not isinstance(records, list):
             return
@@ -129,6 +134,7 @@ class ReferenceIndexStore:
         self.index_file.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "pipelineVersion": PIPELINE_VERSION,
+            "referenceDir": self.reference_dir,
             "images": [
                 self.entries[k].to_record() for k in sorted(self.entries.keys())
             ],

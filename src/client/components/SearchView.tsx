@@ -28,6 +28,10 @@ import {
   type VisualTargetsResponse,
 } from '../../shared/index.ts';
 import { readSseStream } from '../lib/sse.ts';
+
+function clampThresholdPercent(ratio: number): number {
+  return Math.min(95, Math.max(30, Math.round(ratio * 100)));
+}
 import { ListingGrid } from './ListingGrid.tsx';
 import type { FetchLike } from './SettingsView.tsx';
 import { StatusStrip } from './StatusStrip.tsx';
@@ -110,7 +114,7 @@ export function SearchView({
   const [visualMatchArmedForRun, setVisualMatchArmedForRun] = useState(false);
   const [clientSortMode, setClientSortMode] = useState<ClientSortMode>(sortOrder);
   const [localVisualThresholdPct, setLocalVisualThresholdPct] = useState(() =>
-    Math.min(95, Math.max(30, Math.round(defaultVisualMatchThreshold * 100))),
+    clampThresholdPercent(defaultVisualMatchThreshold),
   );
   const [visualStatusNotice, setVisualStatusNotice] = useState<VisualStatusNotice | null>(null);
   const hasAdjustedThresholdRef = useRef(false);
@@ -142,12 +146,12 @@ export function SearchView({
             ? activeReferenceTargetIds
             : (json.activeReferenceTargetIds ?? null);
         if (!activeIds) {
-          setVisualTargetSummary(`All targets (${total})`);
+          setVisualTargetSummary(`All Reference Targets (${total})`);
           return;
         }
         const activeSet = new Set(activeIds);
         const selectedCount = json.targets.filter((t) => activeSet.has(t.id)).length;
-        setVisualTargetSummary(`${selectedCount} of ${total} targets selected`);
+        setVisualTargetSummary(`${selectedCount} of ${total} Reference Targets selected`);
       })
       .catch(() => undefined);
   }, [fetchImpl, activeReferenceTargetIds]);
@@ -189,15 +193,13 @@ export function SearchView({
 
   useEffect(() => {
     if (!hasAdjustedThresholdRef.current && visualHighlightThreshold === undefined) {
-      setLocalVisualThresholdPct(
-        Math.min(95, Math.max(30, Math.round(defaultVisualMatchThreshold * 100))),
-      );
+      setLocalVisualThresholdPct(clampThresholdPercent(defaultVisualMatchThreshold));
     }
   }, [defaultVisualMatchThreshold, visualHighlightThreshold]);
 
   const visualThresholdPct =
     visualHighlightThreshold !== undefined
-      ? Math.min(95, Math.max(30, Math.round(visualHighlightThreshold * 100)))
+      ? clampThresholdPercent(visualHighlightThreshold)
       : localVisualThresholdPct;
 
   const activeAbortRef = useRef<AbortController | null>(null);

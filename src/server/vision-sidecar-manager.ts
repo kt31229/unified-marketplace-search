@@ -618,15 +618,19 @@ export class VisionSidecarManager {
     });
   }
 
-  async indexReferences(
-    req: { referenceDir: string; forceRebuild?: boolean },
-    signal?: AbortSignal,
-  ): Promise<VisionSidecarIndexOperationResult> {
+  private async withSidecarOperation<T>(
+    fallbackErrorMessage: string,
+    signal: AbortSignal | undefined,
+    run: (handle: VisionSidecarProcessHandle) => Promise<T>,
+  ): Promise<
+    | { ok: true; status: VisionSidecarStatus; value: T }
+    | { ok: false; status: VisionSidecarStatus; value: null }
+  > {
     if (!this.isInstalled() || this.shuttingDown) {
       return {
         ok: false,
         status: await this.getStatus(),
-        result: null,
+        value: null,
       };
     }
 
@@ -635,7 +639,7 @@ export class VisionSidecarManager {
         return {
           ok: false,
           status: this.buildStatus(this.isInstalled() ? 'idle' : 'not_installed'),
-          result: null,
+          value: null,
         };
       }
 
@@ -643,28 +647,22 @@ export class VisionSidecarManager {
       this.inUse = true;
       try {
         const handle = await this.ensureHandleLocked(signal);
-        const res = await handle.indexReferences(req, signal);
+        const value = await run(handle);
         this.lastError = null;
         this.lastUsedAtMs = this.clock();
         const status = await this.readHandleStatus(handle);
         return {
           ok: true,
           status,
-          result: {
-            totalImages: res.totalImages,
-            indexedCount: res.indexedCount,
-            skippedCount: res.skippedCount,
-            removedCount: res.removedCount,
-            elapsedMs: res.elapsedMs,
-          },
+          value,
         };
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Vision sidecar indexing failed';
+        const message = err instanceof Error ? err.message : fallbackErrorMessage;
         this.lastError = message;
         return {
           ok: false,
           status: this.buildStatus('error', { errorMessage: message }),
-          result: null,
+          value: null,
         };
       } finally {
         this.inUse = false;
@@ -676,56 +674,44 @@ export class VisionSidecarManager {
     });
   }
 
+  async indexReferences(
+    req: { referenceDir: string; forceRebuild?: boolean },
+    signal?: AbortSignal,
+  ): Promise<VisionSidecarIndexOperationResult> {
+    const op = await this.withSidecarOperation(
+      'Vision sidecar indexing failed',
+      signal,
+      async (handle) => {
+        const res = await handle.indexReferences(req, signal);
+        return {
+          totalImages: res.totalImages,
+          indexedCount: res.indexedCount,
+          skippedCount: res.skippedCount,
+          removedCount: res.removedCount,
+          elapsedMs: res.elapsedMs,
+          ...(res.targets ? { targets: res.targets } : {}),
+        };
+      },
+    );
+    return {
+      ok: op.ok,
+      status: op.status,
+      result: op.value,
+    };
+  }
+
   async scoreBatch(
     req: VisionSidecarScoreRequest,
     signal?: AbortSignal,
   ): Promise<VisionSidecarScoreOperationResult> {
-    if (!this.isInstalled() || this.shuttingDown) {
-      return {
-        ok: false,
-        status: await this.getStatus(),
-        response: null,
-      };
-    }
-
-    return this.withLock(async () => {
-      if (!this.isInstalled() || this.shuttingDown) {
-        return {
-          ok: false,
-          status: this.buildStatus(this.isInstalled() ? 'idle' : 'not_installed'),
-          response: null,
-        };
-      }
-
-      this.clearIdleTimer();
-      this.inUse = true;
-      try {
-        const handle = await this.ensureHandleLocked(signal);
-        const response = await handle.scoreBatch(req, signal);
-        this.lastError = null;
-        this.lastUsedAtMs = this.clock();
-        const status = await this.readHandleStatus(handle);
-        return {
-          ok: true,
-          status,
-          response,
-        };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Vision sidecar scoring failed';
-        this.lastError = message;
-        return {
-          ok: false,
-          status: this.buildStatus('error', { errorMessage: message }),
-          response: null,
-        };
-      } finally {
-        this.inUse = false;
-        this.lastUsedAtMs = this.clock();
-        if (!this.shuttingDown && this.handle) {
-          this.scheduleIdleTimer();
-        }
-      }
-    });
+    const op = await this.withSidecarOperation('Vision sidecar scoring failed', signal, (handle) =>
+      handle.scoreBatch(req, signal),
+    );
+    return {
+      ok: op.ok,
+      status: op.status,
+      response: op.value,
+    };
   }
 
   async shutdown(): Promise<void> {

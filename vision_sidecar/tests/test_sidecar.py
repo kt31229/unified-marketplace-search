@@ -370,3 +370,60 @@ def test_cli_rejects_non_loopback_host() -> None:
 
     with pytest.raises(SystemExit):
         main(["--host", "0.0.0.0"])
+
+
+def test_index_ignores_nested_subdirectories_beyond_one_level(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    ref_dir = tmp_path / "reference_images"
+    make_garment_on_white_png(ref_dir / "Target" / "top.png", (30, 120, 220))
+    make_garment_on_white_png(ref_dir / "Target" / "sub" / "img.png", (200, 40, 40))
+
+    client = TestClient(create_app(model_loader=StubModelLoader(), data_dir=data_dir))
+    res = client.post("/index", json={"referenceDir": str(ref_dir)})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["totalImages"] == 1
+    assert len(body["targets"]) == 1
+    assert [img["relativePath"] for img in body["targets"][0]["images"]] == ["Target/top.png"]
+
+
+def test_score_reconciles_when_reference_dir_changes(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    ref_dir_a = tmp_path / "ref_a"
+    ref_dir_b = tmp_path / "ref_b"
+    make_garment_on_white_png(ref_dir_a / "target-a" / "a.png", (30, 120, 220))
+    make_garment_on_white_png(ref_dir_b / "target-b" / "b.png", (210, 35, 35))
+
+    client = TestClient(create_app(model_loader=StubModelLoader(), data_dir=data_dir))
+    assert client.post("/index", json={"referenceDir": str(ref_dir_a)}).status_code == 200
+
+    img_red = Image.new("RGB", (32, 32), (255, 255, 255))
+    arr_r = np.asarray(img_red, dtype=np.uint8).copy()
+    arr_r[8:24, 8:24] = (210, 35, 35)
+    img_red = Image.fromarray(arr_r, mode="RGB")
+
+    # Score against ref_dir_b without calling /index first: should reconcile and match target-b
+    res = client.post(
+        "/score",
+        json={
+            "referenceDir": str(ref_dir_b),
+            "activeTargetIds": ["target-b"],
+            "listings": [
+                {
+                    "listingKey": "ebay:999",
+                    "photos": [
+                        {
+                            "photoIndex": 0,
+                            "photoUrl": "https://img.example.com/red.png",
+                            "imageBase64": encode_image_base64(img_red),
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    match = res.json()["results"]["ebay:999"]
+    assert match is not None
+    assert match["targetId"] == "target-b"
+    assert match["referenceImageRelativePath"] == "target-b/b.png"

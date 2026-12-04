@@ -679,6 +679,7 @@ export class SearchOrchestrator {
     const scored = await this.visualScorer.scoreBatch({
       listings: retained,
       referenceTargetIds,
+      clearExistingOnSkip: true,
       signal: run.abortController.signal,
     });
 
