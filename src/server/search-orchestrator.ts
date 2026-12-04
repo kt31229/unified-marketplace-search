@@ -5,6 +5,7 @@ import {
   type Listing,
   type MarketplaceId,
   type MarketplaceStatus,
+  type RescoreResponse,
   type SearchRequest,
   type SearchSseEvent,
   type SearchVisualMatchRequest,
@@ -13,7 +14,7 @@ import {
   type UnifiedFilter,
   type VisualStatusNotice,
 } from '../shared/index.ts';
-import type { VisualScorer } from './visual-scorer.ts';
+import { listingVisualKey, type VisualScorer } from './visual-scorer.ts';
 import type { SecretsStore } from './secrets.ts';
 import { applyPostFilters } from './adapters/post-filter.ts';
 import {
@@ -55,6 +56,7 @@ interface ActiveRunState {
   facebookAbortController: AbortController;
   facebookStoppedByUser: boolean;
   marketplaces: Map<MarketplaceId, MarketplaceRunState>;
+  listings: Map<string, Listing>;
 }
 
 interface CacheEntry {
@@ -214,6 +216,10 @@ export class SearchOrchestrator {
 
     if (run.abortController.signal.aborted) {
       return;
+    }
+
+    for (const listing of finalListings) {
+      run.listings.set(listingVisualKey(listing), listing);
     }
 
     await emit({
@@ -571,6 +577,7 @@ export class SearchOrchestrator {
       facebookAbortController,
       facebookStoppedByUser: false,
       marketplaces: new Map(),
+      listings: new Map(),
     };
     this.runs.set(runId, run);
 
@@ -638,6 +645,55 @@ export class SearchOrchestrator {
   hasRun(runId: string): boolean {
     const run = this.runs.get(runId);
     return Boolean(run && !run.abortController.signal.aborted);
+  }
+
+  /**
+   * Re-scores the active search run's retained Listings against the requested Reference Targets
+   * (or current Settings activeReferenceTargetIds), reusing cached photo embeddings with zero
+   * Marketplace adapter re-queries.
+   */
+  async rescoreRun(
+    runId: string,
+    referenceTargetIds?: string[] | null,
+  ): Promise<RescoreResponse | null> {
+    const run = this.runs.get(runId);
+    if (!run || run.abortController.signal.aborted) {
+      return null;
+    }
+
+    run.visualMatch = {
+      enabled: true,
+      ...(referenceTargetIds !== undefined ? { referenceTargetIds } : {}),
+    };
+
+    const retained = Array.from(run.listings.values());
+    if (!this.visualScorer || retained.length === 0) {
+      return {
+        searchRunId: runId,
+        listings: retained,
+        cacheHits: 0,
+        cacheMisses: 0,
+      };
+    }
+
+    const scored = await this.visualScorer.scoreBatch({
+      listings: retained,
+      referenceTargetIds,
+      signal: run.abortController.signal,
+    });
+
+    run.visualStatus = scored.visualStatus;
+    for (const listing of scored.listings) {
+      run.listings.set(listingVisualKey(listing), listing);
+    }
+
+    return {
+      searchRunId: runId,
+      listings: scored.listings,
+      cacheHits: scored.cacheHits,
+      cacheMisses: scored.cacheMisses,
+      ...(scored.visualStatus ? { visualStatus: scored.visualStatus } : {}),
+    };
   }
 
   async loadMore(

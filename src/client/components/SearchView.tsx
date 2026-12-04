@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+} from 'react';
 import {
   MARKETPLACE_IDS,
   MARKETPLACE_LABELS,
@@ -11,11 +19,13 @@ import {
   type MarketplaceId,
   type MarketplaceStatus,
   type MarketplaceStatusEvent,
+  type RescoreResponse,
   type RunCompleteEvent,
   type SearchRunStartedEvent,
   type SortOrder,
   type UnifiedFilter,
   type VisualStatusNotice,
+  type VisualTargetsResponse,
 } from '../../shared/index.ts';
 import { readSseStream } from '../lib/sse.ts';
 import { ListingGrid } from './ListingGrid.tsx';
@@ -96,6 +106,75 @@ export function SearchView({
   );
   const [visualStatusNotice, setVisualStatusNotice] = useState<VisualStatusNotice | null>(null);
   const hasAdjustedThresholdRef = useRef(false);
+  const [visualPopoverOpen, setVisualPopoverOpen] = useState(false);
+  const [isRescoring, setIsRescoring] = useState(false);
+  const [visualTargetSummary, setVisualTargetSummary] = useState<string>('All Reference Targets');
+  const visualPopoverId = useId();
+  const visualPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const refreshVisualTargetSummary = useCallback(() => {
+    fetchImpl('/api/visual/targets')
+      .then(async (res) => {
+        if (!res.ok) {
+          return null;
+        }
+        return (await res.json()) as Partial<VisualTargetsResponse>;
+      })
+      .then((json) => {
+        if (!json || !Array.isArray(json.targets)) {
+          return;
+        }
+        const total = json.targets.length;
+        if (total === 0) {
+          setVisualTargetSummary('No Reference Targets found');
+          return;
+        }
+        const activeIds = json.activeReferenceTargetIds;
+        if (!activeIds) {
+          setVisualTargetSummary(`All targets (${total})`);
+          return;
+        }
+        const activeSet = new Set(activeIds);
+        const selectedCount = json.targets.filter((t) => activeSet.has(t.id)).length;
+        setVisualTargetSummary(`${selectedCount} of ${total} targets selected`);
+      })
+      .catch(() => undefined);
+  }, [fetchImpl]);
+
+  useEffect(() => {
+    refreshVisualTargetSummary();
+  }, [refreshVisualTargetSummary]);
+
+  useEffect(() => {
+    const el = visualPopoverRef.current as
+      | (HTMLDivElement & {
+          showPopover?: () => void;
+          hidePopover?: () => void;
+        })
+      | null;
+    if (!el) {
+      return;
+    }
+    if (visualPopoverOpen) {
+      if (typeof el.showPopover === 'function') {
+        try {
+          if (!el.matches(':popover-open')) {
+            el.showPopover();
+          }
+        } catch {
+          // Ignore in constrained environments
+        }
+      }
+    } else if (typeof el.hidePopover === 'function') {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover();
+        }
+      } catch {
+        // Ignore if already closed
+      }
+    }
+  }, [visualPopoverOpen]);
 
   useEffect(() => {
     if (!hasAdjustedThresholdRef.current) {
@@ -399,6 +478,40 @@ export function SearchView({
     }
   };
 
+  const handleRescoreLoadedListings = async () => {
+    if (!searchRunId || allListings.length === 0 || isRescoring) {
+      return;
+    }
+    setIsRescoring(true);
+    setValidationError(null);
+    try {
+      const response = await fetchImpl(`/api/searches/${searchRunId}/rescore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!response.ok) {
+        const errJson = (await response.json().catch(() => ({}))) as { error?: string };
+        setValidationError(errJson.error ?? `Re-score failed (${response.status}).`);
+        return;
+      }
+      const json = (await response.json()) as RescoreResponse;
+      const updatedByKey = new Map(json.listings.map((item) => [listingKey(item), item]));
+      setListingPages((prev) =>
+        prev.map((page) => page.map((item) => updatedByKey.get(listingKey(item)) ?? item)),
+      );
+      setPendingBuffer((prev) => prev.map((item) => updatedByKey.get(listingKey(item)) ?? item));
+      setVisualMatchArmedForRun(true);
+      setClientSortMode('visual_match');
+      setVisualStatusNotice(json.visualStatus ?? null);
+      setVisualPopoverOpen(false);
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : 'Re-score failed.');
+    } finally {
+      setIsRescoring(false);
+    }
+  };
+
   const handleRetryMarketplace = async (mp: MarketplaceId) => {
     if (!searchRunId) {
       return;
@@ -600,14 +713,63 @@ export function SearchView({
             })}
           </div>
 
-          <button
-            type="button"
-            aria-pressed={visualMatchEnabled}
-            onClick={() => onVisualMatchEnabledChange?.(!visualMatchEnabled)}
-            className="mp-arm-btn"
+          <span
+            className="relative inline-flex items-center"
+            onMouseEnter={() => {
+              refreshVisualTargetSummary();
+              setVisualPopoverOpen(true);
+            }}
+            onMouseLeave={() => setVisualPopoverOpen(false)}
+            onFocus={() => {
+              refreshVisualTargetSummary();
+              setVisualPopoverOpen(true);
+            }}
+            onBlur={(e: FocusEvent<HTMLSpanElement>) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setVisualPopoverOpen(false);
+              }
+            }}
+            onKeyDown={(e: KeyboardEvent<HTMLSpanElement>) => {
+              if (e.key === 'Escape') {
+                setVisualPopoverOpen(false);
+              }
+            }}
           >
-            Visual Match
-          </button>
+            <button
+              type="button"
+              aria-pressed={visualMatchEnabled}
+              aria-describedby={visualPopoverId}
+              {...({ interestfor: visualPopoverId } as Record<string, string>)}
+              onClick={() => onVisualMatchEnabledChange?.(!visualMatchEnabled)}
+              className="mp-arm-btn"
+            >
+              Visual Match
+            </button>
+
+            <div
+              ref={visualPopoverRef}
+              id={visualPopoverId}
+              role="region"
+              aria-label="Visual Match options"
+              hidden={!visualPopoverOpen}
+              {...({ popover: 'manual' } as Record<string, string>)}
+              className={
+                visualPopoverOpen
+                  ? 'visual-rescore-popover :popover-open'
+                  : 'visual-rescore-popover'
+              }
+            >
+              <div className="text-xs font-medium text-slate-700">{visualTargetSummary}</div>
+              <button
+                type="button"
+                disabled={!searchRunId || allListings.length === 0 || isRescoring}
+                onClick={() => void handleRescoreLoadedListings()}
+                className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              >
+                {isRescoring ? 'Re-scoring...' : 'Re-score loaded Listings'}
+              </button>
+            </div>
+          </span>
         </div>
 
         {validationError && (

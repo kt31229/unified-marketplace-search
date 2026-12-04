@@ -10,6 +10,7 @@ import {
   CreateWatchlistEntryRequestSchema,
   LoadMoreRequestSchema,
   MarketplaceIdSchema,
+  RescoreRequestSchema,
   SearchRequestSchema,
   UpdateEbayCredentialsInputSchema,
   UpdateSavedSearchInputSchema,
@@ -335,6 +336,31 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
         });
       });
     });
+  });
+
+  app.post('/api/searches/:runId/rescore', async (c) => {
+    const runId = c.req.param('runId');
+    if (!orchestrator.hasRun(runId)) {
+      return c.json({ error: 'Search run not found' }, 404);
+    }
+
+    let referenceTargetIds: string[] | null | undefined;
+    try {
+      const rawBody = await c.req.json();
+      const parsed = RescoreRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return c.json({ error: 'Invalid rescore request', details: parsed.error.flatten() }, 400);
+      }
+      referenceTargetIds = parsed.data.referenceTargetIds;
+    } catch {
+      // Optional JSON body
+    }
+
+    const result = await orchestrator.rescoreRun(runId, referenceTargetIds);
+    if (!result) {
+      return c.json({ error: 'Search run not found' }, 404);
+    }
+    return c.json(result, 200);
   });
 
   app.post('/api/searches/:runId/retry/:marketplace', async (c) => {
