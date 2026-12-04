@@ -46,6 +46,36 @@ export function getProfileDir(dataDir: string, marketplace: BrowserMarketplaceId
   return path.join(dataDir, 'profiles', marketplace);
 }
 
+export function getDefaultReferenceImagesDir(cwd: string = process.cwd()): string {
+  return path.resolve(cwd, 'reference_images');
+}
+
+export function getVisionDir(dataDir: string): string {
+  return path.join(dataDir, 'vision');
+}
+
+export function getVisionVenvDir(dataDir: string): string {
+  return path.join(getVisionDir(dataDir), 'venv');
+}
+
+export function getVisionVenvPythonPath(
+  dataDir: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const venvDir = getVisionVenvDir(dataDir);
+  return platform === 'win32'
+    ? path.join(venvDir, 'Scripts', 'python.exe')
+    : path.join(venvDir, 'bin', 'python');
+}
+
+export function getVisionIndexPath(dataDir: string): string {
+  return path.join(getVisionDir(dataDir), 'reference-index.json');
+}
+
+export function getVisionHfCacheDir(dataDir: string): string {
+  return path.join(getVisionDir(dataDir), 'hf-cache');
+}
+
 export function ensureBaseDirectories(dataDir: string): void {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(getThumbnailsDir(dataDir), { recursive: true });

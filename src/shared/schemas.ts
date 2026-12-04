@@ -294,6 +294,38 @@ export const FACEBOOK_COOLDOWN_PROFILES: Record<
   fast: { label: 'Fast (1–2.5s)', minMs: 1_000, maxMs: 2_500 },
 };
 
+export const ReferenceImageSchema = z.object({
+  id: z.string().min(1),
+  filename: z.string().min(1),
+  relativePath: z.string().min(1),
+  isSwatch: z.boolean(),
+  masked: z.boolean().default(false),
+  sha256: z.string().optional(),
+});
+
+export type ReferenceImage = z.infer<typeof ReferenceImageSchema>;
+
+export const ReferenceTargetSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  kind: z.enum(['directory', 'file']),
+  imageCount: z.number().int().nonnegative(),
+  swatchCount: z.number().int().nonnegative(),
+  images: z.array(ReferenceImageSchema),
+});
+
+export type ReferenceTarget = z.infer<typeof ReferenceTargetSchema>;
+
+export const VisualTargetsResponseSchema = z.object({
+  referenceImagesDir: z.string().nullable(),
+  resolvedReferenceImagesDir: z.string(),
+  exists: z.boolean(),
+  targets: z.array(ReferenceTargetSchema),
+  activeReferenceTargetIds: z.array(z.string().min(1)).nullable(),
+});
+
+export type VisualTargetsResponse = z.infer<typeof VisualTargetsResponseSchema>;
+
 export const AppSettingsSchema = z.object({
   browserChannel: BrowserChannelSchema,
   homePostalCode: z.string().trim().nullable(),
@@ -303,6 +335,10 @@ export const AppSettingsSchema = z.object({
   facebookCityHubs: z.array(FacebookCityHubSchema),
   facebookCooldownProfile: FacebookCooldownProfileSchema.default('conservative'),
   retrySettings: MarketplaceRetrySettingsSchema.default(createDefaultMarketplaceRetrySettings),
+  referenceImagesDir: z.string().trim().nullable().default(null),
+  activeReferenceTargetIds: z.array(z.string().min(1)).nullable().default(null),
+  visualSidecarIdleTimeoutMinutes: z.number().int().min(1).max(240).default(15),
+  defaultVisualMatchThreshold: z.number().min(0.3).max(0.95).default(0.65),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
@@ -317,6 +353,10 @@ export function createDefaultAppSettings(): AppSettings {
     facebookCityHubs: createDefaultFacebookCityHubs(),
     facebookCooldownProfile: 'conservative',
     retrySettings: createDefaultMarketplaceRetrySettings(),
+    referenceImagesDir: null,
+    activeReferenceTargetIds: null,
+    visualSidecarIdleTimeoutMinutes: 15,
+    defaultVisualMatchThreshold: 0.65,
   };
 }
 
