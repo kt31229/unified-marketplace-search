@@ -150,6 +150,21 @@ const MIGRATIONS: Migration[] = [
       );
     },
   },
+  {
+    version: 7,
+    apply: (db) => {
+      const hasTable = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saved_searches'")
+        .get();
+      if (!hasTable) {
+        return;
+      }
+      const cols = db.prepare('PRAGMA table_info(saved_searches)').all() as Array<{ name: string }>;
+      if (!cols.some((col) => col.name === 'visual_match_config_json')) {
+        db.exec(`ALTER TABLE saved_searches ADD COLUMN visual_match_config_json TEXT;`);
+      }
+    },
+  },
 ];
 
 export interface AppSettingsRow {

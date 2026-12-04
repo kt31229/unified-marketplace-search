@@ -171,6 +171,14 @@ export const MarketplaceStatusSchema = z.object({
 
 export type MarketplaceStatus = z.infer<typeof MarketplaceStatusSchema>;
 
+export const SavedSearchVisualMatchConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  referenceTargetIds: z.array(z.string().min(1)).nullable().default(null),
+  highlightThreshold: z.number().min(0.3).max(0.95).default(0.65),
+});
+
+export type SavedSearchVisualMatchConfig = z.infer<typeof SavedSearchVisualMatchConfigSchema>;
+
 export const SavedSearchSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1),
@@ -178,6 +186,7 @@ export const SavedSearchSchema = z.object({
   unifiedFilters: UnifiedFilterSchema,
   marketplaces: z.array(MarketplaceIdSchema).min(1),
   sortOrder: SortOrderSchema,
+  visualMatchConfig: SavedSearchVisualMatchConfigSchema.optional(),
   createdAt: z.string(),
   lastRunAt: z.string().nullable(),
 });
@@ -190,6 +199,7 @@ export const CreateSavedSearchInputSchema = z.object({
   unifiedFilters: UnifiedFilterSchema,
   marketplaces: z.array(MarketplaceIdSchema).min(1, 'Select at least one Marketplace'),
   sortOrder: SortOrderSchema.default('relevance'),
+  visualMatchConfig: SavedSearchVisualMatchConfigSchema.optional(),
 });
 
 export type CreateSavedSearchInput = z.infer<typeof CreateSavedSearchInputSchema>;
@@ -201,6 +211,7 @@ export const UpdateSavedSearchInputSchema = z
     unifiedFilters: UnifiedFilterSchema.optional(),
     marketplaces: z.array(MarketplaceIdSchema).min(1, 'Select at least one Marketplace').optional(),
     sortOrder: SortOrderSchema.optional(),
+    visualMatchConfig: SavedSearchVisualMatchConfigSchema.optional(),
   })
   .refine(
     (input) =>
@@ -208,7 +219,8 @@ export const UpdateSavedSearchInputSchema = z
       input.keywords !== undefined ||
       input.unifiedFilters !== undefined ||
       input.marketplaces !== undefined ||
-      input.sortOrder !== undefined,
+      input.sortOrder !== undefined ||
+      input.visualMatchConfig !== undefined,
     { message: 'Provide at least one field to update' },
   );
 

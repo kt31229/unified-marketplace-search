@@ -44,6 +44,8 @@ export interface TriggeredSearchRequest {
   unifiedFilters: UnifiedFilter;
   marketplaces: MarketplaceId[];
   sortOrder: SortOrder;
+  visualMatchEnabled?: boolean;
+  referenceTargetIds?: string[] | null;
 }
 
 export interface SearchViewProps {
@@ -57,6 +59,9 @@ export interface SearchViewProps {
   onSortOrderChange: (sortOrder: SortOrder) => void;
   visualMatchEnabled?: boolean;
   onVisualMatchEnabledChange?: (enabled: boolean) => void;
+  activeReferenceTargetIds?: string[] | null;
+  visualHighlightThreshold?: number;
+  onVisualHighlightThresholdChange?: (threshold: number) => void;
   defaultVisualMatchThreshold?: number;
   pendingRunRequest: TriggeredSearchRequest | null;
   watchlistedKeys?: ReadonlySet<string>;
@@ -74,6 +79,9 @@ export function SearchView({
   onSortOrderChange,
   visualMatchEnabled = false,
   onVisualMatchEnabledChange,
+  activeReferenceTargetIds = null,
+  visualHighlightThreshold,
+  onVisualHighlightThresholdChange,
   defaultVisualMatchThreshold = 0.65,
   pendingRunRequest,
   watchlistedKeys,
@@ -101,7 +109,7 @@ export function SearchView({
   });
   const [visualMatchArmedForRun, setVisualMatchArmedForRun] = useState(false);
   const [clientSortMode, setClientSortMode] = useState<ClientSortMode>(sortOrder);
-  const [visualThresholdPct, setVisualThresholdPct] = useState(() =>
+  const [localVisualThresholdPct, setLocalVisualThresholdPct] = useState(() =>
     Math.min(95, Math.max(30, Math.round(defaultVisualMatchThreshold * 100))),
   );
   const [visualStatusNotice, setVisualStatusNotice] = useState<VisualStatusNotice | null>(null);
@@ -177,12 +185,17 @@ export function SearchView({
   }, [visualPopoverOpen]);
 
   useEffect(() => {
-    if (!hasAdjustedThresholdRef.current) {
-      setVisualThresholdPct(
+    if (!hasAdjustedThresholdRef.current && visualHighlightThreshold === undefined) {
+      setLocalVisualThresholdPct(
         Math.min(95, Math.max(30, Math.round(defaultVisualMatchThreshold * 100))),
       );
     }
-  }, [defaultVisualMatchThreshold]);
+  }, [defaultVisualMatchThreshold, visualHighlightThreshold]);
+
+  const visualThresholdPct =
+    visualHighlightThreshold !== undefined
+      ? Math.min(95, Math.max(30, Math.round(visualHighlightThreshold * 100)))
+      : localVisualThresholdPct;
 
   const activeAbortRef = useRef<AbortController | null>(null);
   const bufferLatchedRef = useRef(false);
@@ -375,11 +388,17 @@ export function SearchView({
       return;
     }
 
+    const effectiveVisualMatchEnabled = override?.visualMatchEnabled ?? visualMatchEnabled;
+    const effectiveTargetIds =
+      override?.referenceTargetIds !== undefined
+        ? override.referenceTargetIds
+        : activeReferenceTargetIds;
+
     setValidationError(null);
     setSessionNotice(null);
     setVisualStatusNotice(null);
-    setVisualMatchArmedForRun(visualMatchEnabled);
-    setClientSortMode(visualMatchEnabled ? 'visual_match' : params.sortOrder);
+    setVisualMatchArmedForRun(effectiveVisualMatchEnabled);
+    setClientSortMode(effectiveVisualMatchEnabled ? 'visual_match' : params.sortOrder);
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -396,7 +415,16 @@ export function SearchView({
           marketplaces: params.marketplaces,
           sortOrder: params.sortOrder,
           refresh,
-          ...(visualMatchEnabled ? { visualMatch: { enabled: true } } : {}),
+          ...(effectiveVisualMatchEnabled
+            ? {
+                visualMatch: {
+                  enabled: true,
+                  ...(Array.isArray(effectiveTargetIds)
+                    ? { referenceTargetIds: effectiveTargetIds }
+                    : {}),
+                },
+              }
+            : {}),
         }),
       });
 
@@ -880,7 +908,9 @@ export function SearchView({
                     value={visualThresholdPct}
                     onChange={(e) => {
                       hasAdjustedThresholdRef.current = true;
-                      setVisualThresholdPct(Number(e.target.value));
+                      const nextPct = Number(e.target.value);
+                      setLocalVisualThresholdPct(nextPct);
+                      onVisualHighlightThresholdChange?.(nextPct / 100);
                     }}
                     className="w-24 accent-blue-600"
                   />

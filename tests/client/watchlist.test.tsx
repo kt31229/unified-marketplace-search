@@ -405,4 +405,103 @@ describe('Watchlist UI and synchronized Listing card toggle', () => {
       expect(screen.getByText('Ceramic Mug Set')).toBeInTheDocument();
     });
   });
+
+  it('bookmarks a visually matched Listing as a pure Watchlist Entry without visualMatch metadata', async () => {
+    const visuallyMatchedListing: Listing = {
+      ...SEARCH_LISTINGS[0]!,
+      marketplaceListingId: 'ebay-vm-1',
+      title: 'Roller Rabbit Blue Monkey Pajamas',
+      visualMatch: {
+        score: 0.91,
+        patchScore: 0.93,
+        colorScore: 0.87,
+        targetId: 'pink-hearts',
+        targetName: 'Pink Hearts Target',
+        referenceImageId: 'ref-1',
+        referenceImageRelativePath: 'pink-hearts/front.png',
+        matchedPhotoUrl: 'https://i.ebayimg.com/sx70.jpg',
+        matchedPhotoIndex: 0,
+      },
+    };
+
+    const { fetchMock, calls } = createWatchlistFetchMock([]);
+    const baseFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/searches/stream') {
+        return createSseResponse([
+          {
+            event: 'run_started',
+            data: {
+              searchRunId: 'run-vm-1',
+              diagnostics: {},
+              statuses: {
+                ebay: {
+                  marketplace: 'ebay',
+                  runStatus: 'success',
+                  translationStatus: 'exact',
+                  notices: [],
+                  nativeSearchUrl: 'https://www.ebay.com/sch/i.html?_nkw=pajamas',
+                  loadedCount: 1,
+                  droppedMalformedCount: 0,
+                },
+              },
+            },
+          },
+          {
+            event: 'listings_batch',
+            data: {
+              searchRunId: 'run-vm-1',
+              marketplace: 'ebay',
+              listings: [visuallyMatchedListing],
+              hasMore: false,
+            },
+          },
+          {
+            event: 'run_complete',
+            data: { searchRunId: 'run-vm-1', statuses: {} },
+          },
+        ]);
+      }
+      return baseFetch(input, init);
+    });
+
+    render(<App fetchImpl={fetchMock} />);
+
+    const keywordInput = screen.getByLabelText(/Search keywords/i);
+    await userEvent.type(keywordInput, 'roller rabbit pajamas');
+    await userEvent.click(
+      within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }),
+    );
+
+    const cardTitle = await screen.findByText('Roller Rabbit Blue Monkey Pajamas');
+    const card = cardTitle.closest('article')!;
+    expect(card).toHaveTextContent(/91%.*Pink Hearts Target/i);
+
+    await userEvent.click(within(card).getByRole('button', { name: /Save to Watchlist/i }));
+
+    await waitFor(() => {
+      const postCall = calls.find((c) => c.url === '/api/watchlist' && c.method === 'POST');
+      expect(postCall).toBeDefined();
+      const body = postCall!.body as { listing: Record<string, unknown> };
+      expect(body.listing).not.toHaveProperty('visualMatch');
+      expect(body.listing).toEqual({
+        marketplace: 'ebay',
+        marketplaceListingId: 'ebay-vm-1',
+        url: 'https://www.ebay.com/itm/ebay-1',
+        title: 'Roller Rabbit Blue Monkey Pajamas',
+        price: 125,
+        shippingPrice: 0,
+        thumbnailUrl: 'https://i.ebayimg.com/sx70.jpg',
+      });
+    });
+
+    await userEvent.click(
+      within(screen.getByRole('navigation')).getByRole('button', { name: /Watchlist/i }),
+    );
+    const watchlistCard = await screen.findByTestId('watchlist-card-ebay-ebay-vm-1');
+    expect(watchlistCard).toHaveTextContent('Roller Rabbit Blue Monkey Pajamas');
+    expect(watchlistCard).not.toHaveTextContent(/91%/i);
+    expect(watchlistCard).not.toHaveTextContent(/Pink Hearts Target/i);
+  });
 });

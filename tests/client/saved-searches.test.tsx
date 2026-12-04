@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/client/App.tsx';
@@ -96,6 +96,7 @@ function makeDiagnostics(
 
 function createSavedSearchFetchMock(initialSaved: SavedSearch[] = []) {
   let savedList = initialSaved.map((item) => structuredClone(item));
+  let activeReferenceTargetIds: string[] | null = null;
   let nextId = 100;
   const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
 
@@ -108,7 +109,64 @@ function createSavedSearchFetchMock(initialSaved: SavedSearch[] = []) {
     calls.push({ url, method, body });
 
     if (url === '/api/settings' && method === 'GET') {
-      return new Response(JSON.stringify(createMockSettingsResponse()), { status: 200 });
+      const settingsResp = createMockSettingsResponse();
+      settingsResp.settings.activeReferenceTargetIds = activeReferenceTargetIds;
+      return new Response(JSON.stringify(settingsResp), { status: 200 });
+    }
+
+    if (url === '/api/settings' && method === 'PUT') {
+      const nextSettings = body?.settings as
+        | { activeReferenceTargetIds?: string[] | null }
+        | undefined;
+      if (nextSettings && 'activeReferenceTargetIds' in nextSettings) {
+        activeReferenceTargetIds = nextSettings.activeReferenceTargetIds ?? null;
+      }
+      const settingsResp = createMockSettingsResponse();
+      settingsResp.settings.activeReferenceTargetIds = activeReferenceTargetIds;
+      return new Response(JSON.stringify(settingsResp), { status: 200 });
+    }
+
+    if (url === '/api/visual/targets' && method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          referenceImagesDir: null,
+          resolvedReferenceImagesDir: 'C:\\repo\\reference_images',
+          exists: true,
+          activeReferenceTargetIds,
+          targets: [
+            {
+              id: 'blue-monkey',
+              name: 'Blue Monkey',
+              imageCount: 2,
+              swatchCount: 1,
+              images: [],
+            },
+            {
+              id: 'pink-hearts',
+              name: 'Pink Hearts',
+              imageCount: 1,
+              swatchCount: 0,
+              images: [],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+
+    if (url === '/api/visual/status' && method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          status: 'idle',
+          gpuName: null,
+          cudaAvailable: false,
+          idleTimeoutMinutes: 15,
+          indexImageCount: 3,
+          indexTargetCount: 2,
+          errorMessage: null,
+        }),
+        { status: 200 },
+      );
     }
 
     if (url === '/api/saved-searches' && method === 'GET') {
@@ -124,6 +182,9 @@ function createSavedSearchFetchMock(initialSaved: SavedSearch[] = []) {
         unifiedFilters: body?.unifiedFilters as SavedSearch['unifiedFilters'],
         marketplaces: body?.marketplaces as MarketplaceId[],
         sortOrder: (body?.sortOrder as SavedSearch['sortOrder']) ?? 'relevance',
+        ...(body?.visualMatchConfig !== undefined
+          ? { visualMatchConfig: body.visualMatchConfig as SavedSearch['visualMatchConfig'] }
+          : {}),
         createdAt: '2026-11-22T12:00:00Z',
         lastRunAt: null,
       };
@@ -165,6 +226,9 @@ function createSavedSearchFetchMock(initialSaved: SavedSearch[] = []) {
           : {}),
         ...(body?.sortOrder !== undefined
           ? { sortOrder: body.sortOrder as SavedSearch['sortOrder'] }
+          : {}),
+        ...(body?.visualMatchConfig !== undefined
+          ? { visualMatchConfig: body.visualMatchConfig as SavedSearch['visualMatchConfig'] }
           : {}),
       };
       savedList[idx] = updated;
@@ -481,6 +545,113 @@ describe('Saved Searches Sidebar UI', () => {
       expect(calls.some((c) => c.url === '/api/saved-searches/s-4' && c.method === 'DELETE')).toBe(
         true,
       );
+    });
+  });
+
+  it('restores visualMatchConfig on Saved Search selection and triggers dirty-state on visual-match edits', async () => {
+    const initialSaved: SavedSearch[] = [
+      {
+        id: 's-visual',
+        name: 'Monkey Pajama Hunt',
+        keywords: 'roller rabbit pajamas',
+        unifiedFilters: createDefaultUnifiedFilter(),
+        marketplaces: ['ebay', 'poshmark'],
+        sortOrder: 'newest',
+        visualMatchConfig: {
+          enabled: true,
+          referenceTargetIds: ['blue-monkey'],
+          highlightThreshold: 0.78,
+        },
+        createdAt: '2026-11-22T10:00:00Z',
+        lastRunAt: null,
+      },
+    ];
+
+    const { fetchMock, calls } = createSavedSearchFetchMock(initialSaved);
+    render(<App fetchImpl={fetchMock} />);
+
+    const savedRegion = screen.getByRole('region', { name: /Saved Searches/i });
+    await waitFor(() => {
+      expect(within(savedRegion).getByText('Monkey Pajama Hunt')).toBeInTheDocument();
+    });
+
+    // Click Saved Search -> restores Visual Match enabled, threshold 78%, and active Reference Targets
+    await userEvent.click(within(savedRegion).getByRole('button', { name: 'Monkey Pajama Hunt' }));
+
+    await waitFor(() => {
+      const searchCall = calls.find((c) => c.url === '/api/searches/stream' && c.method === 'POST');
+      expect(searchCall?.body?.visualMatch).toEqual({
+        enabled: true,
+        referenceTargetIds: ['blue-monkey'],
+      });
+    });
+
+    expect(
+      calls.some(
+        (c) =>
+          c.url === '/api/settings' &&
+          c.method === 'PUT' &&
+          JSON.stringify(c.body) ===
+            JSON.stringify({ settings: { activeReferenceTargetIds: ['blue-monkey'] } }),
+      ),
+    ).toBe(true);
+
+    const visualToggle = screen.getByRole('button', { name: 'Visual Match' });
+    expect(visualToggle).toHaveAttribute('aria-pressed', 'true');
+
+    const thresholdSlider = screen.getByRole('slider', { name: 'Highlight threshold' });
+    expect(thresholdSlider).toHaveValue('78');
+    expect(screen.queryByText(/changes are not saved/i)).not.toBeInTheDocument();
+
+    // 1. Modify highlight threshold -> dirty banner appears, Update Saved Search persists it
+    fireEvent.change(thresholdSlider, { target: { value: '82' } });
+    expect(screen.getByText(/changes are not saved/i)).toBeInTheDocument();
+
+    await userEvent.click(
+      within(savedRegion).getByRole('button', { name: /Update Saved Search/i }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText(/changes are not saved/i)).not.toBeInTheDocument();
+      const patchCall = calls.find(
+        (c) => c.url === '/api/saved-searches/s-visual' && c.method === 'PATCH',
+      );
+      expect(patchCall?.body?.visualMatchConfig).toEqual({
+        enabled: true,
+        referenceTargetIds: ['blue-monkey'],
+        highlightThreshold: 0.82,
+      });
+    });
+
+    // 2. Toggle Visual Match off -> dirty banner appears; toggling back on clears dirty
+    await userEvent.click(visualToggle);
+    expect(visualToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText(/changes are not saved/i)).toBeInTheDocument();
+
+    await userEvent.click(visualToggle);
+    expect(screen.queryByText(/changes are not saved/i)).not.toBeInTheDocument();
+
+    // 3. Toggle active Reference Target in Visual Matching tab -> dirty banner appears; Save as New sends visualMatchConfig
+    await userEvent.click(screen.getByRole('button', { name: /Visual Matching/i }));
+    const pinkCheckbox = await screen.findByRole('checkbox', { name: /Pink Hearts/i });
+    expect(pinkCheckbox).not.toBeChecked();
+    await userEvent.click(pinkCheckbox);
+
+    expect(screen.getByText(/changes are not saved/i)).toBeInTheDocument();
+
+    await userEvent.click(within(savedRegion).getByRole('button', { name: /Save as New/i }));
+    const saveDialog = screen.getByRole('dialog');
+    const nameInput = within(saveDialog).getByLabelText(/Saved Search name/i);
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, 'Dual Target Hunt');
+    await userEvent.click(within(saveDialog).getByRole('button', { name: /^Save$/i }));
+
+    await waitFor(() => {
+      const postCall = calls.find((c) => c.url === '/api/saved-searches' && c.method === 'POST');
+      expect(postCall?.body?.visualMatchConfig).toEqual({
+        enabled: true,
+        referenceTargetIds: ['blue-monkey', 'pink-hearts'],
+        highlightThreshold: 0.82,
+      });
     });
   });
 });

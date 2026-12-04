@@ -320,4 +320,119 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
     expect(sseText).toContain('Patagonia Fleece Poshmark');
     expect(sseText).toContain('"runStatus":"unconfigured"');
   });
+
+  it('persists visualMatchConfig across restarts via migration v7 and defaults NULL rows cleanly', async () => {
+    const dataDir = createTempDataDir();
+    const first = createApp({ dataDir, env: {} });
+    activeApps.push(first);
+
+    expect(first.database.getUserVersion()).toBeGreaterThanOrEqual(7);
+
+    // Rejects out-of-range highlightThreshold
+    const invalidThresholdRes = await first.app.request('/api/saved-searches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Invalid Threshold',
+        keywords: 'floral pajamas',
+        unifiedFilters: createDefaultUnifiedFilter(),
+        marketplaces: ['ebay'],
+        sortOrder: 'relevance',
+        visualMatchConfig: {
+          enabled: true,
+          referenceTargetIds: ['target-1'],
+          highlightThreshold: 0.99,
+        },
+      }),
+    });
+    expect(invalidThresholdRes.status).toBe(400);
+
+    // Creates Saved Search without visualMatchConfig -> backward-compatible defaults
+    const legacyRes = await first.app.request('/api/saved-searches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Legacy Search',
+        keywords: 'linen shirt',
+        unifiedFilters: createDefaultUnifiedFilter(),
+        marketplaces: ['ebay'],
+        sortOrder: 'relevance',
+      }),
+    });
+    expect(legacyRes.status).toBe(201);
+    const legacyBody = await legacyRes.json();
+    expect(legacyBody.savedSearch.visualMatchConfig).toEqual({
+      enabled: false,
+      referenceTargetIds: null,
+      highlightThreshold: 0.65,
+    });
+
+    // Creates Saved Search with explicit visualMatchConfig
+    const visualRes = await first.app.request('/api/saved-searches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Pajama Hunt',
+        keywords: 'roller rabbit pajamas',
+        unifiedFilters: createDefaultUnifiedFilter(),
+        marketplaces: ['ebay', 'poshmark'],
+        sortOrder: 'newest',
+        visualMatchConfig: {
+          enabled: true,
+          referenceTargetIds: ['blue-monkey', 'pink-hearts'],
+          highlightThreshold: 0.72,
+        },
+      }),
+    });
+    expect(visualRes.status).toBe(201);
+    const visualBody = await visualRes.json();
+    expect(visualBody.savedSearch.visualMatchConfig).toEqual({
+      enabled: true,
+      referenceTargetIds: ['blue-monkey', 'pink-hearts'],
+      highlightThreshold: 0.72,
+    });
+
+    // Updates only visualMatchConfig via PATCH
+    const patchRes = await first.app.request(`/api/saved-searches/${visualBody.savedSearch.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visualMatchConfig: {
+          enabled: true,
+          referenceTargetIds: null,
+          highlightThreshold: 0.8,
+        },
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchBody = await patchRes.json();
+    expect(patchBody.savedSearch.visualMatchConfig).toEqual({
+      enabled: true,
+      referenceTargetIds: null,
+      highlightThreshold: 0.8,
+    });
+
+    // Reopen database and verify persistence
+    await first.shutdown();
+    const second = createApp({ dataDir, env: {} });
+    activeApps.push(second);
+
+    const listRes = await second.app.request('/api/saved-searches');
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      savedSearches: Array<{ id: string; visualMatchConfig?: unknown }>;
+    };
+    const reloadedVisual = listBody.savedSearches.find((s) => s.id === visualBody.savedSearch.id);
+    const reloadedLegacy = listBody.savedSearches.find((s) => s.id === legacyBody.savedSearch.id);
+    expect(reloadedVisual?.visualMatchConfig).toEqual({
+      enabled: true,
+      referenceTargetIds: null,
+      highlightThreshold: 0.8,
+    });
+    expect(reloadedLegacy?.visualMatchConfig).toEqual({
+      enabled: false,
+      referenceTargetIds: null,
+      highlightThreshold: 0.65,
+    });
+  });
 });
