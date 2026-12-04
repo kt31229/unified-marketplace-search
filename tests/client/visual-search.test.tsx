@@ -368,7 +368,11 @@ describe('Search Visual Match UI & card comparison', () => {
       if (url === '/api/settings') {
         return new Response(
           JSON.stringify({
-            settings: { ...createDefaultAppSettings(), defaultVisualMatchThreshold: 0.65 },
+            settings: {
+              ...createDefaultAppSettings(),
+              defaultVisualMatchThreshold: 0.65,
+              activeReferenceTargetIds: ['t1'],
+            },
             ebay: { configured: true, origin: 'file', clientId: 'id', clientSecretMasked: '***' },
             dataDir: '/tmp/ums',
             browserProfiles: {
@@ -532,6 +536,10 @@ describe('Search Visual Match UI & card comparison', () => {
     await user.click(rescoreBtn);
     await waitFor(() => {
       expect(rescoreRequests).toHaveLength(1);
+    });
+    expect(rescoreRequests[0]).toEqual({
+      url: '/api/searches/run-rescore-1/rescore',
+      body: { referenceTargetIds: ['t1'] },
     });
     expect(searchRequests).toHaveLength(1);
 

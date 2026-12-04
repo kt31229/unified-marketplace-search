@@ -307,6 +307,18 @@ function createSavedSearchFetchMock(initialSaved: SavedSearch[] = []) {
       ]);
     }
 
+    if (url === '/api/searches/run-saved-1/rescore' && method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          searchRunId: 'run-saved-1',
+          listings: [],
+          cacheHits: 0,
+          cacheMisses: 0,
+        }),
+        { status: 200 },
+      );
+    }
+
     throw new Error(`Unexpected call: ${method} ${url}`);
   });
 
@@ -651,6 +663,24 @@ describe('Saved Searches Sidebar UI', () => {
         enabled: true,
         referenceTargetIds: ['blue-monkey', 'pink-hearts'],
         highlightThreshold: 0.82,
+      });
+    });
+
+    // 4. Switch back to Search tab -> hover popover & Re-score use lifted activeReferenceTargetIds
+    await userEvent.click(screen.getByRole('button', { name: /^Search$/i }));
+    await screen.findByText('roller rabbit pajamas Result');
+    await userEvent.hover(visualToggle);
+    const visualPopover = screen.getByRole('region', { name: /Visual Match options/i });
+    expect(visualPopover).toHaveTextContent('2 of 2 targets selected');
+    await userEvent.click(
+      within(visualPopover).getByRole('button', { name: /Re-score loaded Listings/i }),
+    );
+    await waitFor(() => {
+      const rescoreCall = calls.find(
+        (c) => c.url === '/api/searches/run-saved-1/rescore' && c.method === 'POST',
+      );
+      expect(rescoreCall?.body).toEqual({
+        referenceTargetIds: ['blue-monkey', 'pink-hearts'],
       });
     });
   });

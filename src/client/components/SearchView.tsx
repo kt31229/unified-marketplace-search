@@ -79,7 +79,7 @@ export function SearchView({
   onSortOrderChange,
   visualMatchEnabled = false,
   onVisualMatchEnabledChange,
-  activeReferenceTargetIds = null,
+  activeReferenceTargetIds,
   visualHighlightThreshold,
   onVisualHighlightThresholdChange,
   defaultVisualMatchThreshold = 0.65,
@@ -137,7 +137,10 @@ export function SearchView({
           setVisualTargetSummary('No Reference Targets found');
           return;
         }
-        const activeIds = json.activeReferenceTargetIds;
+        const activeIds =
+          activeReferenceTargetIds !== undefined
+            ? activeReferenceTargetIds
+            : (json.activeReferenceTargetIds ?? null);
         if (!activeIds) {
           setVisualTargetSummary(`All targets (${total})`);
           return;
@@ -147,7 +150,7 @@ export function SearchView({
         setVisualTargetSummary(`${selectedCount} of ${total} targets selected`);
       })
       .catch(() => undefined);
-  }, [fetchImpl]);
+  }, [fetchImpl, activeReferenceTargetIds]);
 
   useEffect(() => {
     refreshVisualTargetSummary();
@@ -516,7 +519,11 @@ export function SearchView({
       const response = await fetchImpl(`/api/searches/${searchRunId}/rescore`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify(
+          activeReferenceTargetIds !== undefined
+            ? { referenceTargetIds: activeReferenceTargetIds }
+            : {},
+        ),
       });
       if (!response.ok) {
         const errJson = (await response.json().catch(() => ({}))) as { error?: string };
