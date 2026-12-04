@@ -413,6 +413,7 @@ describe('PoshmarkAdapter', () => {
       bidCount: null,
       buyNowPrice: null,
       thumbnailUrl: 'https://di2ponv0v5otw.cloudfront.net/posh-1-sm.jpg',
+      photoUrls: ['https://di2ponv0v5otw.cloudfront.net/posh-1.jpg'],
       conditionLabel: 'uln',
       locationLabel: null,
       listedAt: '2026-11-20T10:00:00Z',
@@ -655,6 +656,106 @@ describe('PoshmarkAdapter', () => {
     expect(res.runStatus).toBe('parse_error');
     expect(res.errorMessage).toContain('SearchError');
     expect(res.errorMessage).toContain('502');
+    await bsm.shutdown();
+  });
+
+  it('upgrades photoUrls to full-resolution cover_shot.url_large while preserving thumbnailUrl', async () => {
+    const script = createScriptedPoshmarkTransport({
+      evaluateHandler: async () => ({
+        status: 200,
+        ok: true,
+        contentType: 'application/json',
+        isChallengeDom: false,
+        body: {
+          data: [
+            {
+              id: 'p1',
+              title: 'Full-res cover_shot listing',
+              price_amount: { val: '40.00', currency_code: 'USD' },
+              inventory: { status: 'available' },
+              cover_shot: {
+                url_small: 'https://di2ponv0v5otw.cloudfront.net/p1_small.jpg',
+                url: 'https://di2ponv0v5otw.cloudfront.net/p1_med.jpg',
+                url_large: 'https://di2ponv0v5otw.cloudfront.net/p1_large.jpg',
+              },
+              picture_url: 'https://di2ponv0v5otw.cloudfront.net/p1_pic.jpg',
+            },
+            {
+              id: 'p2',
+              title: 'Fallback to url when url_large missing',
+              price_amount: { val: '30.00', currency_code: 'USD' },
+              inventory: { status: 'available' },
+              cover_shot: {
+                url_small: 'https://di2ponv0v5otw.cloudfront.net/p2_small.jpg',
+                url: 'https://di2ponv0v5otw.cloudfront.net/p2_med.jpg',
+              },
+            },
+            {
+              id: 'p3',
+              title: 'Fallback to picture_url',
+              price_amount: { val: '20.00', currency_code: 'USD' },
+              inventory: { status: 'available' },
+              picture_url: 'https://di2ponv0v5otw.cloudfront.net/p3_pic.jpg',
+            },
+            {
+              id: 'p4',
+              title: 'Fallback to url_small only',
+              price_amount: { val: '15.00', currency_code: 'USD' },
+              inventory: { status: 'available' },
+              cover_shot: {
+                url_small: 'https://di2ponv0v5otw.cloudfront.net/p4_small.jpg',
+              },
+            },
+            {
+              id: 'p5',
+              title: 'No photo listing',
+              price_amount: { val: '10.00', currency_code: 'USD' },
+              inventory: { status: 'available' },
+            },
+          ],
+        },
+      }),
+    });
+
+    const bsm = new BrowserSessionManager({
+      dataDir: createTempDir(),
+      getBrowserChannel: () => 'chrome',
+      transport: script.transport,
+    });
+    const adapter = createPoshmarkAdapter({ browserSessionManager: bsm });
+    const filters = createDefaultUnifiedFilter();
+    const translation = adapter.translateFilters('jacket', filters, 'relevance', makeContext());
+
+    const res = await adapter.executeInitial({
+      keywords: 'jacket',
+      unifiedFilters: filters,
+      sortOrder: 'relevance',
+      translation,
+      context: makeContext(),
+    });
+
+    expect(res.runStatus).toBe('success');
+    expect(res.listings).toHaveLength(5);
+
+    expect(res.listings[0]!.thumbnailUrl).toBe('https://di2ponv0v5otw.cloudfront.net/p1_small.jpg');
+    expect(res.listings[0]!.photoUrls).toEqual([
+      'https://di2ponv0v5otw.cloudfront.net/p1_large.jpg',
+    ]);
+
+    expect(res.listings[1]!.thumbnailUrl).toBe('https://di2ponv0v5otw.cloudfront.net/p2_small.jpg');
+    expect(res.listings[1]!.photoUrls).toEqual(['https://di2ponv0v5otw.cloudfront.net/p2_med.jpg']);
+
+    expect(res.listings[2]!.thumbnailUrl).toBe('https://di2ponv0v5otw.cloudfront.net/p3_pic.jpg');
+    expect(res.listings[2]!.photoUrls).toEqual(['https://di2ponv0v5otw.cloudfront.net/p3_pic.jpg']);
+
+    expect(res.listings[3]!.thumbnailUrl).toBe('https://di2ponv0v5otw.cloudfront.net/p4_small.jpg');
+    expect(res.listings[3]!.photoUrls).toEqual([
+      'https://di2ponv0v5otw.cloudfront.net/p4_small.jpg',
+    ]);
+
+    expect(res.listings[4]!.thumbnailUrl).toBeNull();
+    expect(res.listings[4]!.photoUrls).toBeUndefined();
+
     await bsm.shutdown();
   });
 });

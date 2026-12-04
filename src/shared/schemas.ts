@@ -111,6 +111,7 @@ export const ListingSchema = z.object({
   bidCount: z.number().int().nonnegative().nullable(),
   buyNowPrice: z.number().nonnegative().nullable(),
   thumbnailUrl: z.string().url().nullable(),
+  photoUrls: z.array(z.string().url()).max(4).optional(),
   conditionLabel: z.string().nullable(),
   locationLabel: z.string().nullable(),
   listedAt: z.string().nullable(),
