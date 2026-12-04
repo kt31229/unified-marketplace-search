@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_FACEBOOK_CITY_HUBS,
+  createDefaultAppSettings,
   createDefaultMarketplaceRetrySettings,
   type AppSettings,
   type Listing,
@@ -164,6 +165,7 @@ describe('redactSensitiveText & formatLiveSmokeReport', () => {
 
 function makeSettings(): AppSettings {
   return {
+    ...createDefaultAppSettings(),
     browserChannel: 'chrome',
     homePostalCode: '98101',
     defaultLocalPickupRadiusMiles: 50,

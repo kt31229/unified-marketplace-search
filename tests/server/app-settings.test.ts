@@ -4,7 +4,15 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type AppInstance } from '../../src/server/app.ts';
-import { resolveDataDir } from '../../src/server/paths.ts';
+import {
+  getDefaultReferenceImagesDir,
+  getVisionDir,
+  getVisionHfCacheDir,
+  getVisionIndexPath,
+  getVisionVenvDir,
+  getVisionVenvPythonPath,
+  resolveDataDir,
+} from '../../src/server/paths.ts';
 
 const tempDirs: string[] = [];
 const activeApps: AppInstance[] = [];
@@ -433,5 +441,95 @@ describe('createApp persistence and /api/settings', () => {
     expect(reloadedRes.status).toBe(200);
     const reloadedJson = await reloadedRes.json();
     expect(reloadedJson.settings.facebookCooldownProfile).toBe('balanced');
+  });
+
+  it('resolves default reference_images dir and vision artifact paths under dataDir', () => {
+    const cwd = path.resolve('/tmp/workspace');
+    expect(getDefaultReferenceImagesDir(cwd)).toBe(path.resolve(cwd, 'reference_images'));
+
+    const dataDir = path.resolve('/tmp/ums-data');
+    expect(getVisionDir(dataDir)).toBe(path.join(dataDir, 'vision'));
+    expect(getVisionVenvDir(dataDir)).toBe(path.join(dataDir, 'vision', 'venv'));
+    expect(getVisionIndexPath(dataDir)).toBe(path.join(dataDir, 'vision', 'reference-index.json'));
+    expect(getVisionHfCacheDir(dataDir)).toBe(path.join(dataDir, 'vision', 'hf-cache'));
+    expect(getVisionVenvPythonPath(dataDir, 'win32')).toBe(
+      path.join(dataDir, 'vision', 'venv', 'Scripts', 'python.exe'),
+    );
+    expect(getVisionVenvPythonPath(dataDir, 'linux')).toBe(
+      path.join(dataDir, 'vision', 'venv', 'bin', 'python'),
+    );
+  });
+
+  it('persists visual matching settings across restarts via migration v6', async () => {
+    const dataDir = createTempDataDir();
+    const first = createApp({ dataDir, env: {} });
+    activeApps.push(first);
+
+    const defaultsRes = await first.app.request('/api/settings');
+    expect(defaultsRes.status).toBe(200);
+    const defaultsJson = await defaultsRes.json();
+    expect(defaultsJson.settings.referenceImagesDir).toBeNull();
+    expect(defaultsJson.settings.activeReferenceTargetIds).toBeNull();
+    expect(defaultsJson.settings.visualSidecarIdleTimeoutMinutes).toBe(15);
+    expect(defaultsJson.settings.defaultVisualMatchThreshold).toBe(0.65);
+
+    const invalidThresholdRes = await first.app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          defaultVisualMatchThreshold: 0.99,
+        },
+      }),
+    });
+    expect(invalidThresholdRes.status).toBe(400);
+
+    const customRefDir = path.join(dataDir, 'custom-refs');
+    const updateRes = await first.app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          referenceImagesDir: customRefDir,
+          activeReferenceTargetIds: ['polar-bears', 'space-shuttles'],
+          visualSidecarIdleTimeoutMinutes: 30,
+          defaultVisualMatchThreshold: 0.72,
+        },
+      }),
+    });
+    expect(updateRes.status).toBe(200);
+    const updatedJson = await updateRes.json();
+    expect(updatedJson.settings.referenceImagesDir).toBe(customRefDir);
+    expect(updatedJson.settings.activeReferenceTargetIds).toEqual([
+      'polar-bears',
+      'space-shuttles',
+    ]);
+    expect(updatedJson.settings.visualSidecarIdleTimeoutMinutes).toBe(30);
+    expect(updatedJson.settings.defaultVisualMatchThreshold).toBe(0.72);
+
+    await first.shutdown();
+    activeApps.pop();
+
+    const inspectDb = new DatabaseSync(path.join(dataDir, 'data.sqlite'));
+    try {
+      const versionRow = inspectDb.prepare('PRAGMA user_version').get() as { user_version: number };
+      expect(versionRow.user_version).toBeGreaterThanOrEqual(6);
+    } finally {
+      inspectDb.close();
+    }
+
+    const second = createApp({ dataDir, env: {} });
+    activeApps.push(second);
+
+    const reloadedRes = await second.app.request('/api/settings');
+    expect(reloadedRes.status).toBe(200);
+    const reloadedJson = await reloadedRes.json();
+    expect(reloadedJson.settings.referenceImagesDir).toBe(customRefDir);
+    expect(reloadedJson.settings.activeReferenceTargetIds).toEqual([
+      'polar-bears',
+      'space-shuttles',
+    ]);
+    expect(reloadedJson.settings.visualSidecarIdleTimeoutMinutes).toBe(30);
+    expect(reloadedJson.settings.defaultVisualMatchThreshold).toBe(0.72);
   });
 });

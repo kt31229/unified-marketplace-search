@@ -32,6 +32,11 @@ import { ensureBaseDirectories, getProfileDir, resolveDataDir } from './paths.ts
 import { SearchOrchestrator } from './search-orchestrator.ts';
 import { SecretsStore, type RawEbayCredentials } from './secrets.ts';
 import { ThumbnailCache } from './thumbnails.ts';
+import {
+  discoverReferenceTargets,
+  resolveReferenceImagesDir,
+  resolveSafeReferenceImagePath,
+} from './visual-reference-library.ts';
 
 export type TeardownHook = () => Promise<void> | void;
 
@@ -510,6 +515,43 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     return c.body(new Uint8Array(file.bytes), 200, {
       'Content-Type': file.contentType,
       'Cache-Control': 'private, max-age=86400',
+    });
+  });
+
+  const buildVisualTargetsPayload = () => {
+    const settings = database.settings.getSettings();
+    const resolvedReferenceImagesDir = resolveReferenceImagesDir(settings.referenceImagesDir);
+    const discovered = discoverReferenceTargets(resolvedReferenceImagesDir);
+    return {
+      referenceImagesDir: settings.referenceImagesDir,
+      resolvedReferenceImagesDir,
+      exists: discovered.exists,
+      targets: discovered.targets,
+      activeReferenceTargetIds: settings.activeReferenceTargetIds,
+    };
+  };
+
+  app.get('/api/visual/targets', (c) => {
+    return c.json(buildVisualTargetsPayload());
+  });
+
+  app.post('/api/visual/rescan', (c) => {
+    return c.json(buildVisualTargetsPayload());
+  });
+
+  app.get('/api/visual/reference-image', (c) => {
+    const requestedPath = c.req.query('path') ?? '';
+    const settings = database.settings.getSettings();
+    const resolvedDir = resolveReferenceImagesDir(settings.referenceImagesDir);
+    const resolved = resolveSafeReferenceImagePath(resolvedDir, requestedPath);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.error }, resolved.status);
+    }
+
+    const bytes = fs.readFileSync(resolved.filePath);
+    return c.body(new Uint8Array(bytes), 200, {
+      'Content-Type': resolved.contentType,
+      'Cache-Control': 'private, max-age=60',
     });
   });
 

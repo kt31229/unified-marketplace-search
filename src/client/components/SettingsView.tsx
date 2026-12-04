@@ -54,6 +54,9 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
   const [facebookCooldownProfile, setFacebookCooldownProfile] =
     useState<FacebookCooldownProfile>('conservative');
 
+  // Visual Recognition state
+  const [referenceImagesDir, setReferenceImagesDir] = useState('');
+
   // Profile Reset <dialog> state
   const [resetTarget, setResetTarget] = useState<BrowserMarketplaceId | null>(null);
   const [openingProfile, setOpeningProfile] = useState<BrowserMarketplaceId | null>(null);
@@ -70,6 +73,7 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
     setHubs(res.settings.facebookCityHubs.map((h) => ({ ...h })));
     setFacebookCooldownProfile(res.settings.facebookCooldownProfile ?? 'conservative');
     setRetrySettings(res.settings.retrySettings ?? createDefaultMarketplaceRetrySettings());
+    setReferenceImagesDir(res.settings.referenceImagesDir ?? '');
   };
 
   useEffect(() => {
@@ -775,6 +779,59 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
             );
           })}
         </div>
+      </section>
+
+      {/* Visual Recognition */}
+      <section className="panel-box flex flex-col gap-3">
+        <div>
+          <h2 className="m-0 text-base font-semibold text-slate-900">Visual Recognition</h2>
+          <p className="m-0 text-xs text-slate-600">
+            Configure where local <strong>Reference Targets</strong> and{' '}
+            <strong>Reference Images</strong> are stored on disk. Leave blank to use the
+            workspace&apos;s <code>reference_images</code> folder.
+          </p>
+        </div>
+
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const trimmed = referenceImagesDir.trim();
+            void putSettings(
+              { settings: { referenceImagesDir: trimmed || null } },
+              'Failed to save reference images directory',
+            ).then((res) => {
+              if (res) {
+                setStatusMessage('Reference images directory saved.');
+              }
+            });
+          }}
+        >
+          <div className="flex min-w-[260px] flex-1 flex-col gap-1">
+            <label htmlFor="reference-images-dir" className="text-xs font-medium text-slate-700">
+              Reference images directory
+            </label>
+            <input
+              id="reference-images-dir"
+              type="text"
+              value={referenceImagesDir}
+              onChange={(e) => setReferenceImagesDir(e.target.value)}
+              placeholder="./reference_images (default)"
+              aria-describedby="reference-images-dir-hint"
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
+            />
+            <span id="reference-images-dir-hint" className="text-[11px] text-slate-500">
+              One subfolder per Reference Target, or loose image files in the root folder.
+            </span>
+          </div>
+
+          <button
+            type="submit"
+            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+          >
+            Save reference folder
+          </button>
+        </form>
       </section>
 
       {/* Browser Sessions & Profiles */}

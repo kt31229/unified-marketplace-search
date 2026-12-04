@@ -23,9 +23,10 @@ import { SearchView, type TriggeredSearchRequest } from './components/SearchView
 import { SettingsView, type FetchLike } from './components/SettingsView.tsx';
 import { UndoToast } from './components/UndoToast.tsx';
 import { UnifiedFiltersPanel } from './components/UnifiedFiltersPanel.tsx';
+import { VisualMatchingView } from './components/VisualMatchingView.tsx';
 import { WatchlistView } from './components/WatchlistView.tsx';
 
-export type WorkbenchView = 'search' | 'watchlist' | 'settings';
+export type WorkbenchView = 'search' | 'watchlist' | 'visual_matching' | 'settings';
 
 export interface AppProps {
   fetchImpl?: FetchLike;
@@ -496,6 +497,14 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
           <button
             type="button"
             className="nav-pill-btn"
+            aria-current={activeView === 'visual_matching' ? 'page' : undefined}
+            onClick={() => setActiveView('visual_matching')}
+          >
+            <span>Visual Matching</span>
+          </button>
+          <button
+            type="button"
+            className="nav-pill-btn"
             aria-current={activeView === 'settings' ? 'page' : undefined}
             onClick={() => setActiveView('settings')}
           >
@@ -564,6 +573,8 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
             }
           />
         )}
+
+        {activeView === 'visual_matching' && <VisualMatchingView fetchImpl={fetchImpl} />}
 
         {activeView === 'settings' && <SettingsView fetchImpl={fetchImpl} />}
       </main>
