@@ -427,3 +427,108 @@ def test_score_reconciles_when_reference_dir_changes(tmp_path: Path) -> None:
     assert match is not None
     assert match["targetId"] == "target-b"
     assert match["referenceImageRelativePath"] == "target-b/b.png"
+
+
+def test_real_model_loader_casts_inputs_to_model_parameter_dtype(monkeypatch) -> None:
+    import contextlib
+    import sys
+    import types
+    from vision_sidecar.models import RealModelLoader
+
+    class FakeTensor:
+        def __init__(self, arr: np.ndarray, dtype: str = "float32") -> None:
+            self.arr = arr
+            self.dtype = dtype
+            self.device = "cpu"
+
+        def unsqueeze(self, _dim: int) -> "FakeTensor":
+            return FakeTensor(self.arr[None, ...], self.dtype)
+
+        def to(self, *args, **kwargs) -> "FakeTensor":
+            device = kwargs.get("device", args[0] if args else self.device)
+            dtype = kwargs.get("dtype", self.dtype)
+            return FakeTensor(self.arr, dtype=dtype if dtype is not None else self.dtype)
+
+        def half(self) -> "FakeTensor":
+            return FakeTensor(self.arr, dtype="float16")
+
+        def float(self) -> "FakeTensor":
+            return FakeTensor(self.arr.astype(np.float32), dtype="float32")
+
+        def sigmoid(self) -> "FakeTensor":
+            return self
+
+        def cpu(self) -> "FakeTensor":
+            return self
+
+        def squeeze(self) -> "FakeTensor":
+            return FakeTensor(np.squeeze(self.arr), dtype=self.dtype)
+
+        def numpy(self) -> np.ndarray:
+            if self.dtype != "float32":
+                raise RuntimeError("Half numpy conversion should happen after .float()")
+            return self.arr
+
+        def __getitem__(self, item):
+            return FakeTensor(self.arr[item], dtype=self.dtype)
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.no_grad = contextlib.nullcontext  # type: ignore[attr-defined]
+    fake_torch.float16 = "float16"  # type: ignore[attr-defined]
+    fake_torch.float32 = "float32"  # type: ignore[attr-defined]
+
+    fake_transforms = types.ModuleType("torchvision.transforms")
+    fake_transforms.Compose = lambda fns: (lambda _img: FakeTensor(np.ones((3, 16, 16), dtype=np.float32), "float32"))  # type: ignore[attr-defined]
+    fake_transforms.Resize = lambda size: None  # type: ignore[attr-defined]
+    fake_transforms.ToTensor = lambda: None  # type: ignore[attr-defined]
+    fake_transforms.Normalize = lambda m, s: None  # type: ignore[attr-defined]
+    fake_torchvision = types.ModuleType("torchvision")
+    fake_torchvision.transforms = fake_transforms  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "torchvision", fake_torchvision)
+    monkeypatch.setitem(sys.modules, "torchvision.transforms", fake_transforms)
+
+    class HalfParam:
+        dtype = "float16"
+
+    class FakeBiRefNet:
+        def parameters(self):
+            return iter([HalfParam()])
+
+        def __call__(self, tensor: FakeTensor):
+            if tensor.dtype != "float16":
+                raise RuntimeError(
+                    "Input type (float) and bias type (struct c10::Half) should be the same"
+                )
+            return [FakeTensor(np.ones((1, 1, 16, 16), dtype=np.float32), dtype="float16")]
+
+    class FakeDinov2:
+        config = types.SimpleNamespace(num_register_tokens=4)
+
+        def parameters(self):
+            return iter([HalfParam()])
+
+        def __call__(self, pixel_values: FakeTensor):
+            if pixel_values.dtype != "float16":
+                raise RuntimeError(
+                    "Input type (float) and bias type (struct c10::Half) should be the same"
+                )
+            return types.SimpleNamespace(
+                last_hidden_state=FakeTensor(np.ones((1, 9, 8), dtype=np.float32), dtype="float16")
+            )
+
+    loader = RealModelLoader()
+    loader._models_loaded = True
+    loader._device = "cpu"  # Even if device != "cuda", model param dtype drives input cast
+    loader._birefnet = FakeBiRefNet()
+    loader._dinov2 = FakeDinov2()
+    loader._dinov2_processor = lambda images, return_tensors: {
+        "pixel_values": FakeTensor(np.ones((1, 3, 16, 16), dtype=np.float32), "float32")
+    }
+
+    img = Image.new("RGB", (16, 16), (120, 140, 200))
+    mask = loader.predict_foreground_mask(img)
+    assert mask.shape == (16, 16)
+    emb = loader.extract_patch_embeddings(img, mask)
+    assert emb.shape == (4, 8)

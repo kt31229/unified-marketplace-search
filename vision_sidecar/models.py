@@ -32,6 +32,15 @@ class VisionModels(Protocol):
         """Extract L2-normalized [N_patches, D] float32 foreground patch embeddings."""
 
 
+def _get_model_dtype(model: Any) -> Any:
+    """Return the first parameter dtype of a PyTorch model when available."""
+    params = getattr(model, "parameters", None)
+    if not callable(params):
+        return None
+    first_param = next(iter(params()), None)
+    return getattr(first_param, "dtype", None)
+
+
 class RealModelLoader:
     """Lazily loads BiRefNet and DINOv2-Large with registers onto CUDA or CPU."""
 
@@ -97,6 +106,7 @@ class RealModelLoader:
             self._birefnet = AutoModelForImageSegmentation.from_pretrained(
                 BIREFNET_MODEL_ID,
                 trust_remote_code=True,
+                dtype=torch_dtype,
                 **cache_kwargs,
             ).to(self._device)
             self._birefnet.eval()
@@ -107,7 +117,7 @@ class RealModelLoader:
             )
             self._dinov2 = AutoModel.from_pretrained(
                 DINOV2_MODEL_ID,
-                torch_dtype=torch_dtype,
+                dtype=torch_dtype,
                 **cache_kwargs,
             ).to(self._device)
             self._dinov2.eval()
@@ -132,9 +142,15 @@ class RealModelLoader:
                 transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
             ]
         )
-        tensor = transform(rgb).unsqueeze(0).to(self._device)
+        birefnet_dtype = _get_model_dtype(self._birefnet)
+        tensor = transform(rgb).unsqueeze(0)
+        tensor = (
+            tensor.to(device=self._device, dtype=birefnet_dtype)
+            if birefnet_dtype is not None
+            else tensor.to(self._device)
+        )
         with torch.no_grad():
-            preds = self._birefnet(tensor)[-1].sigmoid().cpu()
+            preds = self._birefnet(tensor)[-1].sigmoid().float().cpu()
         pred_mask = preds[0].squeeze().numpy().astype(np.float32)
         mask_img = Image.fromarray((np.clip(pred_mask, 0.0, 1.0) * 255).astype(np.uint8))
         resized = mask_img.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
@@ -148,9 +164,13 @@ class RealModelLoader:
 
         rgb = image.convert("RGB")
         inputs = self._dinov2_processor(images=rgb, return_tensors="pt")
-        pixel_values = inputs["pixel_values"].to(self._device)
-        if self._device == "cuda":
-            pixel_values = pixel_values.half()
+        dinov2_dtype = _get_model_dtype(self._dinov2)
+        raw_pixels = inputs["pixel_values"]
+        pixel_values = (
+            raw_pixels.to(device=self._device, dtype=dinov2_dtype)
+            if dinov2_dtype is not None
+            else raw_pixels.to(self._device)
+        )
 
         with torch.no_grad():
             outputs = self._dinov2(pixel_values=pixel_values)
