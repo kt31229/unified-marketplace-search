@@ -1,6 +1,8 @@
 import type { AppSettings, Listing, VisualMatch, VisualStatusNotice } from '../shared/index.ts';
 import type { FetchLike } from './adapters/types.ts';
+import { VisualEmbeddingCache } from './visual-embedding-cache.ts';
 import type {
+  VisionSidecarEmbedding,
   VisionSidecarManager,
   VisionSidecarScoreListingInput,
   VisionSidecarScorePhotoInput,
@@ -13,6 +15,7 @@ const DEFAULT_PHOTO_TIMEOUT_MS = 8_000;
 export interface VisualScorerOptions {
   visionSidecarManager: Pick<VisionSidecarManager, 'isInstalled' | 'getStatus' | 'scoreBatch'>;
   getSettings: () => AppSettings;
+  embeddingCache?: VisualEmbeddingCache;
   photoFetch?: FetchLike;
   photoConcurrency?: number;
   photoTimeoutMs?: number;
@@ -27,6 +30,8 @@ export interface ScoreVisualBatchParams {
 export interface ScoreVisualBatchResult {
   listings: Listing[];
   visualStatus?: VisualStatusNotice;
+  cacheHits: number;
+  cacheMisses: number;
 }
 
 export function listingVisualKey(listing: Listing): string {
@@ -114,6 +119,7 @@ export class VisualScorer {
     'isInstalled' | 'getStatus' | 'scoreBatch'
   >;
   private readonly getSettings: () => AppSettings;
+  private readonly embeddingCache: VisualEmbeddingCache;
   private readonly photoFetch: FetchLike;
   private readonly photoConcurrency: number;
   private readonly photoTimeoutMs: number;
@@ -121,6 +127,7 @@ export class VisualScorer {
   constructor(options: VisualScorerOptions) {
     this.visionSidecarManager = options.visionSidecarManager;
     this.getSettings = options.getSettings;
+    this.embeddingCache = options.embeddingCache ?? new VisualEmbeddingCache();
     this.photoFetch = options.photoFetch ?? ((input, init) => globalThis.fetch(input, init));
     this.photoConcurrency = options.photoConcurrency ?? DEFAULT_PHOTO_CONCURRENCY;
     this.photoTimeoutMs = options.photoTimeoutMs ?? DEFAULT_PHOTO_TIMEOUT_MS;
@@ -132,12 +139,14 @@ export class VisualScorer {
 
   async scoreBatch(params: ScoreVisualBatchParams): Promise<ScoreVisualBatchResult> {
     if (params.listings.length === 0) {
-      return { listings: [] };
+      return { listings: [], cacheHits: 0, cacheMisses: 0 };
     }
 
     if (!this.visionSidecarManager.isInstalled()) {
       return {
         listings: [...params.listings],
+        cacheHits: 0,
+        cacheMisses: 0,
         visualStatus: {
           status: 'not_installed',
           message: 'Visual matching sidecar is not installed. Showing unscored Listings.',
@@ -155,6 +164,8 @@ export class VisualScorer {
     if (activeTargetIds && activeTargetIds.length === 0) {
       return {
         listings: [...params.listings],
+        cacheHits: 0,
+        cacheMisses: 0,
         visualStatus: {
           status: 'no_targets',
           message: 'No active Reference Targets selected. Showing unscored Listings.',
@@ -166,6 +177,8 @@ export class VisualScorer {
     if (!discovered.exists || discovered.targets.length === 0) {
       return {
         listings: [...params.listings],
+        cacheHits: 0,
+        cacheMisses: 0,
         visualStatus: {
           status: 'no_targets',
           message: 'No Reference Targets found in the reference images directory.',
@@ -173,57 +186,90 @@ export class VisualScorer {
       };
     }
 
-    interface PhotoDownloadTask {
+    interface PhotoTask {
       listingKey: string;
       photoIndex: number;
       photoUrl: string;
+      cachedEmbedding?: VisionSidecarEmbedding;
     }
 
-    const tasks: PhotoDownloadTask[] = [];
+    const tasks: PhotoTask[] = [];
+    const uncachedUrlSet = new Set<string>();
+    let cacheHits = 0;
+    let cacheMisses = 0;
+
     for (const listing of params.listings) {
       const key = listingVisualKey(listing);
       const urls = getListingPhotoUrls(listing);
       urls.forEach((photoUrl, photoIndex) => {
-        tasks.push({ listingKey: key, photoIndex, photoUrl });
+        const cachedEmbedding = this.embeddingCache.get(photoUrl);
+        if (cachedEmbedding) {
+          cacheHits += 1;
+          tasks.push({ listingKey: key, photoIndex, photoUrl, cachedEmbedding });
+        } else {
+          cacheMisses += 1;
+          uncachedUrlSet.add(photoUrl);
+          tasks.push({ listingKey: key, photoIndex, photoUrl });
+        }
       });
     }
 
     if (tasks.length === 0) {
-      return { listings: [...params.listings] };
+      return { listings: [...params.listings], cacheHits: 0, cacheMisses: 0 };
     }
 
-    const downloaded = await runWithConcurrency(
-      tasks.map((task) => async () => {
-        const imageBase64 = await fetchPhotoBase64(
-          task.photoUrl,
-          this.photoFetch,
-          this.photoTimeoutMs,
-          params.signal,
-        );
-        return { ...task, imageBase64 };
-      }),
-      this.photoConcurrency,
-    );
+    const uncachedUrls = Array.from(uncachedUrlSet);
+    const downloadedByUrl = new Map<string, string | null>();
+    if (uncachedUrls.length > 0) {
+      const downloaded = await runWithConcurrency(
+        uncachedUrls.map((photoUrl) => async () => {
+          const imageBase64 = await fetchPhotoBase64(
+            photoUrl,
+            this.photoFetch,
+            this.photoTimeoutMs,
+            params.signal,
+          );
+          return { photoUrl, imageBase64 };
+        }),
+        this.photoConcurrency,
+      );
+      for (const item of downloaded) {
+        downloadedByUrl.set(item.photoUrl, item.imageBase64);
+      }
+    }
 
     if (params.signal?.aborted) {
-      return { listings: [...params.listings] };
+      return { listings: [...params.listings], cacheHits, cacheMisses };
     }
 
     const photosByListing = new Map<string, VisionSidecarScorePhotoInput[]>();
-    for (const item of downloaded) {
-      if (!item.imageBase64) {
+    for (const task of tasks) {
+      let photoInput: VisionSidecarScorePhotoInput | null = null;
+      if (task.cachedEmbedding) {
+        photoInput = {
+          photoIndex: task.photoIndex,
+          photoUrl: task.photoUrl,
+          embedding: task.cachedEmbedding,
+        };
+      } else {
+        const imageBase64 = downloadedByUrl.get(task.photoUrl);
+        if (imageBase64) {
+          photoInput = {
+            photoIndex: task.photoIndex,
+            photoUrl: task.photoUrl,
+            imageBase64,
+          };
+        }
+      }
+      if (!photoInput) {
         continue;
       }
-      let list = photosByListing.get(item.listingKey);
+      let list = photosByListing.get(task.listingKey);
       if (!list) {
         list = [];
-        photosByListing.set(item.listingKey, list);
+        photosByListing.set(task.listingKey, list);
       }
-      list.push({
-        photoIndex: item.photoIndex,
-        photoUrl: item.photoUrl,
-        imageBase64: item.imageBase64,
-      });
+      list.push(photoInput);
     }
 
     const sidecarListings: VisionSidecarScoreListingInput[] = [];
@@ -234,14 +280,14 @@ export class VisualScorer {
     }
 
     if (sidecarListings.length === 0) {
-      return { listings: [...params.listings] };
+      return { listings: [...params.listings], cacheHits, cacheMisses };
     }
 
     const scoreResult = await this.visionSidecarManager.scoreBatch(
       {
         referenceDir,
         activeTargetIds,
-        returnEmbeddings: false,
+        returnEmbeddings: uncachedUrls.length > 0,
         listings: sidecarListings,
       },
       params.signal,
@@ -250,6 +296,8 @@ export class VisualScorer {
     if (!scoreResult.ok || !scoreResult.response) {
       return {
         listings: [...params.listings],
+        cacheHits,
+        cacheMisses,
         visualStatus: {
           status: scoreResult.status.status,
           message:
@@ -259,10 +307,20 @@ export class VisualScorer {
       };
     }
 
+    if (scoreResult.response.embeddings) {
+      for (const [photoUrl, embedding] of Object.entries(scoreResult.response.embeddings)) {
+        this.embeddingCache.set(photoUrl, embedding);
+      }
+    }
+
     const resultsMap = scoreResult.response.results;
     const scoredListings = params.listings.map((listing) => {
       const match = resultsMap[listingVisualKey(listing)];
       if (!match) {
+        if (listing.visualMatch) {
+          const { visualMatch: _removed, ...rest } = listing;
+          return rest;
+        }
         return listing;
       }
       const visualMatch: VisualMatch = {
@@ -282,6 +340,6 @@ export class VisualScorer {
       };
     });
 
-    return { listings: scoredListings };
+    return { listings: scoredListings, cacheHits, cacheMisses };
   }
 }

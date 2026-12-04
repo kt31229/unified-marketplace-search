@@ -345,4 +345,206 @@ describe('Search Visual Match UI & card comparison', () => {
     await user.click(within(dialog).getByRole('button', { name: /Close/i }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('opens hover popover on Visual Match toggle with active Reference Target summary and re-scores loaded Listings in place', async () => {
+    const user = userEvent.setup();
+    const rescoreRequests: Array<{ url: string; body: unknown }> = [];
+    const plainListingA = makeListing({
+      marketplaceListingId: 'a',
+      title: 'Listing Alpha',
+      price: 20,
+      adapterRank: 0,
+    });
+    const plainListingB = makeListing({
+      marketplaceListingId: 'b',
+      title: 'Listing Beta',
+      price: 30,
+      adapterRank: 1,
+    });
+
+    const searchRequests: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/settings') {
+        return new Response(
+          JSON.stringify({
+            settings: { ...createDefaultAppSettings(), defaultVisualMatchThreshold: 0.65 },
+            ebay: { configured: true, origin: 'file', clientId: 'id', clientSecretMasked: '***' },
+            dataDir: '/tmp/ums',
+            browserProfiles: {
+              facebook: { exists: false, activeContext: false },
+              poshmark: { exists: false, activeContext: false },
+              mercari: { exists: false, activeContext: false },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/visual/targets') {
+        return new Response(
+          JSON.stringify({
+            referenceImagesDir: null,
+            resolvedReferenceImagesDir: '/tmp/ref',
+            exists: true,
+            targets: [
+              { id: 't1', name: 'Polar Bears', imageCount: 2, swatchCount: 1, images: [] },
+              { id: 't2', name: 'Space Shuttles', imageCount: 1, swatchCount: 0, images: [] },
+            ],
+            activeReferenceTargetIds: ['t1'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/watchlist') {
+        return new Response(JSON.stringify({ entries: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/saved-searches') {
+        return new Response(JSON.stringify({ savedSearches: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/searches/stream') {
+        const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        searchRequests.push(parsedBody);
+        return new Response(
+          makeSseStream([
+            {
+              event: 'run_started',
+              data: {
+                searchRunId: 'run-rescore-1',
+                diagnostics: {},
+                statuses: {
+                  ebay: {
+                    marketplace: 'ebay',
+                    runStatus: 'success',
+                    translationStatus: 'exact',
+                    notices: [],
+                    nativeSearchUrl: 'https://ebay.com',
+                    loadedCount: 2,
+                    droppedMalformedCount: 0,
+                  },
+                },
+              },
+            },
+            {
+              event: 'listings_batch',
+              data: {
+                searchRunId: 'run-rescore-1',
+                marketplace: 'ebay',
+                listings: [plainListingA, plainListingB],
+                hasMore: false,
+              },
+            },
+            {
+              event: 'run_complete',
+              data: {
+                searchRunId: 'run-rescore-1',
+                statuses: {
+                  ebay: {
+                    marketplace: 'ebay',
+                    runStatus: 'success',
+                    translationStatus: 'exact',
+                    notices: [],
+                    nativeSearchUrl: 'https://ebay.com',
+                    loadedCount: 2,
+                    droppedMalformedCount: 0,
+                  },
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      if (url === '/api/searches/run-rescore-1/rescore') {
+        rescoreRequests.push({ url, body: JSON.parse(String(init?.body ?? '{}')) });
+        return new Response(
+          JSON.stringify({
+            searchRunId: 'run-rescore-1',
+            cacheHits: 0,
+            cacheMisses: 2,
+            listings: [
+              {
+                ...plainListingA,
+                visualMatch: {
+                  score: 0.42,
+                  patchScore: 0.45,
+                  colorScore: 0.35,
+                  targetId: 't1',
+                  targetName: 'Polar Bears',
+                  referenceImageId: 'img-1',
+                  referenceImageRelativePath: 't1/ref.png',
+                  matchedPhotoUrl: 'https://images.example.com/a.jpg',
+                  matchedPhotoIndex: 0,
+                },
+              },
+              {
+                ...plainListingB,
+                visualMatch: {
+                  score: 0.91,
+                  patchScore: 0.94,
+                  colorScore: 0.84,
+                  targetId: 't1',
+                  targetName: 'Polar Bears',
+                  referenceImageId: 'img-1',
+                  referenceImageRelativePath: 't1/ref.png',
+                  matchedPhotoUrl: 'https://images.example.com/b.jpg',
+                  matchedPhotoIndex: 0,
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(<App fetchImpl={fetchMock} />);
+
+    // Hover Visual Match toggle before searching -> popover opens with target summary & disabled re-score button
+    const visualToggle = screen.getByRole('button', { name: 'Visual Match' });
+    await user.hover(visualToggle);
+    const popover = screen.getByRole('region', { name: /Visual Match options/i });
+    expect(popover).toBeVisible();
+    expect(popover).toHaveAttribute('popover');
+    expect(popover).toHaveTextContent('1 of 2 targets selected');
+    const rescoreBtn = within(popover).getByRole('button', { name: /Re-score loaded Listings/i });
+    expect(rescoreBtn).toBeDisabled();
+    await user.unhover(visualToggle);
+
+    // Run a plain search (Visual Match off)
+    await user.type(screen.getByLabelText('Search keywords'), 'pajamas');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
+    await screen.findByText('Listing Alpha');
+    expect(searchRequests).toHaveLength(1);
+
+    // Hover Visual Match toggle again -> re-score button is now enabled
+    await user.hover(visualToggle);
+    expect(popover).toBeVisible();
+    expect(rescoreBtn).toBeEnabled();
+
+    // Click Re-score loaded Listings -> calls POST /api/searches/run-rescore-1/rescore with zero Marketplace re-queries
+    await user.click(rescoreBtn);
+    await waitFor(() => {
+      expect(rescoreRequests).toHaveLength(1);
+    });
+    expect(searchRequests).toHaveLength(1);
+
+    // Rankings, scores, and match count update in place (Listing Beta 91% ranks above Listing Alpha 42%)
+    await waitFor(() => {
+      const cards = within(screen.getByTestId('listing-grid'))
+        .getAllByRole('article')
+        .map((card) => card.textContent ?? '');
+      expect(cards[0]).toContain('Listing Beta');
+      expect(cards[0]).toContain('91%');
+      expect(cards[1]).toContain('Listing Alpha');
+      expect(cards[1]).toContain('42%');
+    });
+    expect(screen.getByText(/1 match ≥ 65%/i)).toBeInTheDocument();
+  });
 });

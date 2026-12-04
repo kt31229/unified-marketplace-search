@@ -496,6 +496,22 @@ export const LoadMoreRequestSchema = z.object({
 
 export type LoadMoreRequest = z.infer<typeof LoadMoreRequestSchema>;
 
+export const RescoreRequestSchema = z.object({
+  referenceTargetIds: z.array(z.string().min(1)).nullable().optional(),
+});
+
+export type RescoreRequest = z.infer<typeof RescoreRequestSchema>;
+
+export const RescoreResponseSchema = z.object({
+  searchRunId: z.string().min(1),
+  listings: z.array(ListingSchema),
+  cacheHits: z.number().int().min(0),
+  cacheMisses: z.number().int().min(0),
+  visualStatus: VisualStatusNoticeSchema.optional(),
+});
+
+export type RescoreResponse = z.infer<typeof RescoreResponseSchema>;
+
 export const SearchRunStartedEventSchema = z.object({
   searchRunId: z.string().min(1),
   diagnostics: z.record(MarketplaceIdSchema, TranslationDiagnosticSchema),

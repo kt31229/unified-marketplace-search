@@ -261,6 +261,35 @@ dialog.ums-dialog::backdrop {
   display: block;
 }
 
+.visual-rescore-popover {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  padding: 10px 12px;
+  box-shadow: var(--shadow-lg);
+  min-width: 210px;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+}
+
+@supports (position-area: block-end) {
+  .visual-rescore-popover[popover] {
+    inset: auto;
+    margin: 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+}
+
+.visual-rescore-popover:is(:popover-open, .\:popover-open) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .toggle-pill,
 .mp-arm-btn {
   border: 1px solid var(--border-strong);
