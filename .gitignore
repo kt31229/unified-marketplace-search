@@ -10,3 +10,4 @@ coverage/
 *.sqlite-wal
 secrets.json
 .scratch/
+reference_images/
