@@ -129,6 +129,8 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
     ...MARKETPLACE_IDS,
   ]);
   const [sortOrder, setSortOrder] = useState<SortOrder>('relevance');
+  const [visualMatchEnabled, setVisualMatchEnabled] = useState(false);
+  const [defaultVisualMatchThreshold, setDefaultVisualMatchThreshold] = useState(0.65);
 
   const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
   const [activeSavedSearchId, setActiveSavedSearchId] = useState<string | null>(null);
@@ -158,6 +160,9 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
         const seeded = createDefaultUnifiedFilter(json.settings);
         setAvailableHubs(hubs);
         setDefaultFilterBaseline(seeded);
+        if (typeof json.settings.defaultVisualMatchThreshold === 'number') {
+          setDefaultVisualMatchThreshold(json.settings.defaultVisualMatchThreshold);
+        }
         if (!hasExplicitFilterStateRef.current) {
           setUnifiedFilters((prev) => ({
             ...prev,
@@ -558,6 +563,9 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
             }}
             sortOrder={sortOrder}
             onSortOrderChange={setSortOrder}
+            visualMatchEnabled={visualMatchEnabled}
+            onVisualMatchEnabledChange={setVisualMatchEnabled}
+            defaultVisualMatchThreshold={defaultVisualMatchThreshold}
             pendingRunRequest={pendingRunRequest}
             watchlistedKeys={watchlistedKeys}
             onToggleWatchlist={handleToggleWatchlist}

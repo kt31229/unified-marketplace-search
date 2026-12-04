@@ -33,6 +33,7 @@ import { SearchOrchestrator } from './search-orchestrator.ts';
 import { SecretsStore, type RawEbayCredentials } from './secrets.ts';
 import { ThumbnailCache } from './thumbnails.ts';
 import { VisionSidecarManager, type VisionSidecarTransport } from './vision-sidecar-manager.ts';
+import { VisualScorer } from './visual-scorer.ts';
 import {
   discoverReferenceTargets,
   resolveReferenceImagesDir,
@@ -159,10 +160,17 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     facebook: deps.adapters?.facebook ?? defaultFacebookAdapter,
   };
 
+  const visualScorer = new VisualScorer({
+    visionSidecarManager,
+    getSettings: () => database.settings.getSettings(),
+    photoFetch: deps.visualPhotoFetch ?? deps.fetchImpl,
+  });
+
   const orchestrator = new SearchOrchestrator({
     adapters,
     getSettings: () => database.settings.getSettings(),
     secretsStore,
+    visualScorer,
     clock: deps.clock,
     sleep: deps.sleep,
   });

@@ -99,6 +99,27 @@ export const UnifiedFilterSchema = z
 
 export type UnifiedFilter = z.infer<typeof UnifiedFilterSchema>;
 
+export const VisualMatchSchema = z.object({
+  score: z.number().min(0).max(1),
+  patchScore: z.number().min(0).max(1),
+  colorScore: z.number().min(0).max(1),
+  targetId: z.string().min(1),
+  targetName: z.string().min(1),
+  referenceImageId: z.string().min(1),
+  referenceImageRelativePath: z.string().min(1),
+  matchedPhotoUrl: z.string().url(),
+  matchedPhotoIndex: z.number().int().nonnegative(),
+});
+
+export type VisualMatch = z.infer<typeof VisualMatchSchema>;
+
+export const VisualStatusNoticeSchema = z.object({
+  status: z.string().min(1),
+  message: z.string().nullable().optional(),
+});
+
+export type VisualStatusNotice = z.infer<typeof VisualStatusNoticeSchema>;
+
 export const ListingSchema = z.object({
   marketplace: MarketplaceIdSchema,
   marketplaceListingId: z.string().min(1),
@@ -117,6 +138,7 @@ export const ListingSchema = z.object({
   listedAt: z.string().nullable(),
   adapterRank: z.number().int().nonnegative(),
   hubSlug: z.string().nullable().optional(),
+  visualMatch: VisualMatchSchema.optional(),
 });
 
 export type Listing = z.infer<typeof ListingSchema>;
@@ -450,12 +472,20 @@ export const UpdateSettingsInputSchema = z.object({
 
 export type UpdateSettingsInput = z.infer<typeof UpdateSettingsInputSchema>;
 
+export const SearchVisualMatchRequestSchema = z.object({
+  enabled: z.boolean(),
+  referenceTargetIds: z.array(z.string().min(1)).nullable().optional(),
+});
+
+export type SearchVisualMatchRequest = z.infer<typeof SearchVisualMatchRequestSchema>;
+
 export const SearchRequestSchema = z.object({
   keywords: z.string().trim().min(1, 'Enter search keywords'),
   unifiedFilters: UnifiedFilterSchema,
   marketplaces: z.array(MarketplaceIdSchema).min(1, 'Select at least one Marketplace'),
   sortOrder: SortOrderSchema.default('relevance'),
   refresh: z.boolean().optional(),
+  visualMatch: SearchVisualMatchRequestSchema.optional(),
 });
 
 export type SearchRequest = z.infer<typeof SearchRequestSchema>;
@@ -470,6 +500,7 @@ export const SearchRunStartedEventSchema = z.object({
   searchRunId: z.string().min(1),
   diagnostics: z.record(MarketplaceIdSchema, TranslationDiagnosticSchema),
   statuses: z.record(MarketplaceIdSchema, MarketplaceStatusSchema),
+  visualStatus: VisualStatusNoticeSchema.optional(),
 });
 
 export type SearchRunStartedEvent = z.infer<typeof SearchRunStartedEventSchema>;
@@ -487,6 +518,7 @@ export const ListingsBatchEventSchema = z.object({
   cityHub: z.string().optional(),
   listings: z.array(ListingSchema),
   hasMore: z.boolean(),
+  visualStatus: VisualStatusNoticeSchema.optional(),
 });
 
 export type ListingsBatchEvent = z.infer<typeof ListingsBatchEventSchema>;
@@ -494,6 +526,7 @@ export type ListingsBatchEvent = z.infer<typeof ListingsBatchEventSchema>;
 export const RunCompleteEventSchema = z.object({
   searchRunId: z.string().min(1),
   statuses: z.record(MarketplaceIdSchema, MarketplaceStatusSchema),
+  visualStatus: VisualStatusNoticeSchema.optional(),
 });
 
 export type RunCompleteEvent = z.infer<typeof RunCompleteEventSchema>;

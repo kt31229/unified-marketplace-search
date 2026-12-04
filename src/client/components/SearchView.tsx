@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   MARKETPLACE_IDS,
   MARKETPLACE_LABELS,
-  sortListings,
+  sortListingsForDisplay,
   validateSearchDraft,
   type BrowserMarketplaceId,
+  type ClientSortMode,
   type Listing,
   type ListingsBatchEvent,
   type MarketplaceId,
@@ -14,6 +15,7 @@ import {
   type SearchRunStartedEvent,
   type SortOrder,
   type UnifiedFilter,
+  type VisualStatusNotice,
 } from '../../shared/index.ts';
 import { readSseStream } from '../lib/sse.ts';
 import { ListingGrid } from './ListingGrid.tsx';
@@ -43,6 +45,9 @@ export interface SearchViewProps {
   onEnabledMarketplacesChange: (marketplaces: MarketplaceId[]) => void;
   sortOrder: SortOrder;
   onSortOrderChange: (sortOrder: SortOrder) => void;
+  visualMatchEnabled?: boolean;
+  onVisualMatchEnabledChange?: (enabled: boolean) => void;
+  defaultVisualMatchThreshold?: number;
   pendingRunRequest: TriggeredSearchRequest | null;
   watchlistedKeys?: ReadonlySet<string>;
   onToggleWatchlist?: (listing: Listing) => void;
@@ -57,6 +62,9 @@ export function SearchView({
   onEnabledMarketplacesChange,
   sortOrder,
   onSortOrderChange,
+  visualMatchEnabled = false,
+  onVisualMatchEnabledChange,
+  defaultVisualMatchThreshold = 0.65,
   pendingRunRequest,
   watchlistedKeys,
   onToggleWatchlist,
@@ -81,6 +89,21 @@ export function SearchView({
     mercari: true,
     facebook: true,
   });
+  const [visualMatchArmedForRun, setVisualMatchArmedForRun] = useState(false);
+  const [clientSortMode, setClientSortMode] = useState<ClientSortMode>(sortOrder);
+  const [visualThresholdPct, setVisualThresholdPct] = useState(() =>
+    Math.min(95, Math.max(30, Math.round(defaultVisualMatchThreshold * 100))),
+  );
+  const [visualStatusNotice, setVisualStatusNotice] = useState<VisualStatusNotice | null>(null);
+  const hasAdjustedThresholdRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasAdjustedThresholdRef.current) {
+      setVisualThresholdPct(
+        Math.min(95, Math.max(30, Math.round(defaultVisualMatchThreshold * 100))),
+      );
+    }
+  }, [defaultVisualMatchThreshold]);
 
   const activeAbortRef = useRef<AbortController | null>(null);
   const bufferLatchedRef = useRef(false);
@@ -168,6 +191,9 @@ export function SearchView({
       const payload = data as SearchRunStartedEvent;
       setSearchRunId(payload.searchRunId);
       setStatuses(payload.statuses);
+      if (payload.visualStatus) {
+        setVisualStatusNotice(payload.visualStatus);
+      }
       listingPagesRef.current = [[]];
       pendingBufferRef.current = [];
       bufferLatchedRef.current = false;
@@ -196,6 +222,9 @@ export function SearchView({
 
     if (event === 'listings_batch') {
       const payload = data as ListingsBatchEvent;
+      if (payload.visualStatus) {
+        setVisualStatusNotice(payload.visualStatus);
+      }
       setHasMoreByMp((prev) => ({
         ...prev,
         [payload.marketplace]: payload.hasMore,
@@ -236,6 +265,9 @@ export function SearchView({
     if (event === 'run_complete') {
       const payload = data as RunCompleteEvent;
       setStatuses((prev) => ({ ...prev, ...payload.statuses }));
+      if (payload.visualStatus) {
+        setVisualStatusNotice(payload.visualStatus);
+      }
     }
   };
 
@@ -266,6 +298,9 @@ export function SearchView({
 
     setValidationError(null);
     setSessionNotice(null);
+    setVisualStatusNotice(null);
+    setVisualMatchArmedForRun(visualMatchEnabled);
+    setClientSortMode(visualMatchEnabled ? 'visual_match' : params.sortOrder);
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -282,6 +317,7 @@ export function SearchView({
           marketplaces: params.marketplaces,
           sortOrder: params.sortOrder,
           refresh,
+          ...(visualMatchEnabled ? { visualMatch: { enabled: true } } : {}),
         }),
       });
 
@@ -451,24 +487,33 @@ export function SearchView({
     countsByMarketplace[item.marketplace] += 1;
   }
 
+  const hasAnyVisualMatch = allListings.some((item) => Boolean(item.visualMatch));
+  const showVisualControls = visualMatchArmedForRun || hasAnyVisualMatch;
+  const activeSortMode: ClientSortMode = showVisualControls ? clientSortMode : sortOrder;
+  const visibleListings = allListings.filter((item) => visibleMarketplaces[item.marketplace]);
+
   const sortedListings =
-    sortOrder === 'relevance' || sortOrder === 'newest'
+    activeSortMode === 'relevance' || activeSortMode === 'newest'
       ? listingPages.flatMap((page) =>
-          sortListings(
+          sortListingsForDisplay(
             page.filter((item) => visibleMarketplaces[item.marketplace]),
-            sortOrder,
+            activeSortMode,
             { includeKnownShippingInPriceSort },
           ),
         )
-      : sortListings(
-          allListings.filter((item) => visibleMarketplaces[item.marketplace]),
-          sortOrder,
-          { includeKnownShippingInPriceSort },
-        );
+      : sortListingsForDisplay(visibleListings, activeSortMode, {
+          includeKnownShippingInPriceSort,
+        });
+  const highlightedVisualMatchCount = visibleListings.filter(
+    (item) => item.visualMatch && Math.round(item.visualMatch.score * 100) >= visualThresholdPct,
+  ).length;
   const hasAnyMore = Object.values(hasMoreByMp).some(Boolean);
 
   const handleSortOrderChange = (nextSortOrder: SortOrder) => {
     onSortOrderChange(nextSortOrder);
+    if (!visualMatchEnabled) {
+      setClientSortMode(nextSortOrder);
+    }
     if (searchRunId !== null && keywords.trim().length > 0 && enabledMarketplaces.length > 0) {
       void runSearch(false, {
         keywords,
@@ -532,26 +577,37 @@ export function SearchView({
           </button>
         </form>
 
-        <div
-          className="flex flex-wrap items-center gap-2"
-          role="group"
-          aria-label="Target Marketplaces"
-        >
-          <span className="text-xs font-semibold text-slate-600">Marketplaces:</span>
-          {MARKETPLACE_IDS.map((mp) => {
-            const active = enabledMarketplaces.includes(mp);
-            return (
-              <button
-                key={mp}
-                type="button"
-                aria-pressed={active}
-                onClick={() => toggleMarketplace(mp)}
-                className="mp-arm-btn"
-              >
-                {MARKETPLACE_LABELS[mp]}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label="Target Marketplaces"
+          >
+            <span className="text-xs font-semibold text-slate-600">Marketplaces:</span>
+            {MARKETPLACE_IDS.map((mp) => {
+              const active = enabledMarketplaces.includes(mp);
+              return (
+                <button
+                  key={mp}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleMarketplace(mp)}
+                  className="mp-arm-btn"
+                >
+                  {MARKETPLACE_LABELS[mp]}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={visualMatchEnabled}
+            onClick={() => onVisualMatchEnabledChange?.(!visualMatchEnabled)}
+            className="mp-arm-btn"
+          >
+            Visual Match
+          </button>
         </div>
 
         {validationError && (
@@ -563,6 +619,15 @@ export function SearchView({
         {sessionNotice && (
           <div role="status" className="text-xs text-slate-700">
             {sessionNotice}
+          </div>
+        )}
+
+        {visualStatusNotice?.message && (
+          <div
+            role="status"
+            className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+          >
+            {visualStatusNotice.message}
           </div>
         )}
       </section>
@@ -623,6 +688,47 @@ export function SearchView({
               />
               <span>Include known shipping in price sort</span>
             </label>
+
+            {showVisualControls && (
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <span>Display sort</span>
+                  <select
+                    aria-label="Display sort"
+                    value={clientSortMode}
+                    onChange={(e) => setClientSortMode(e.target.value as ClientSortMode)}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                  >
+                    <option value="visual_match">Visual Match</option>
+                    <option value="relevance">Relevance</option>
+                    <option value="newest">Newest</option>
+                    <option value="price_asc">Price: Low to High</option>
+                    <option value="price_desc">Price: High to Low</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <span>Highlight threshold</span>
+                  <input
+                    type="range"
+                    aria-label="Highlight threshold"
+                    min={30}
+                    max={95}
+                    step={1}
+                    value={visualThresholdPct}
+                    onChange={(e) => {
+                      hasAdjustedThresholdRef.current = true;
+                      setVisualThresholdPct(Number(e.target.value));
+                    }}
+                    className="w-24 accent-blue-600"
+                  />
+                </label>
+                <span className="text-xs font-semibold text-slate-700 tabular">
+                  {highlightedVisualMatchCount}{' '}
+                  {highlightedVisualMatchCount === 1 ? 'match' : 'matches'} ≥ {visualThresholdPct}%
+                </span>
+              </div>
+            )}
           </div>
 
           <ListingGrid
@@ -630,6 +736,7 @@ export function SearchView({
             watchlistedKeys={watchlistedKeys}
             onToggleWatchlist={onToggleWatchlist}
             newListingKeys={newListingKeys}
+            visualThreshold={visualThresholdPct / 100}
           />
 
           <footer className="panel-box flex flex-wrap items-center justify-between gap-3">

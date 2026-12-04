@@ -205,9 +205,60 @@ dialog.ums-dialog {
   overscroll-behavior: contain;
 }
 
+dialog.ums-dialog.visual-compare-dialog {
+  max-width: 680px;
+}
+
 dialog.ums-dialog::backdrop {
   background: rgba(15, 23, 42, 0.5);
   backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.visual-score-pill {
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.visual-score-pill-match {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #86efac;
+}
+
+.visual-score-pill-muted {
+  background: #f1f5f9;
+  color: #64748b;
+  border-color: #cbd5e1;
+}
+
+.visual-hint-popover {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  padding: 8px 10px;
+  box-shadow: var(--shadow-lg);
+  max-width: 240px;
+}
+
+@supports (position-area: block-start) {
+  .visual-hint-popover[popover] {
+    inset: auto;
+    margin: 0;
+    position-area: block-start;
+    position-try-fallbacks: flip-block;
+  }
+}
+
+.visual-hint-popover:is(:popover-open, .\:popover-open) {
+  display: block;
 }
 
 .toggle-pill,
