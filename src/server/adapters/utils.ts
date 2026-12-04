@@ -211,3 +211,46 @@ export function formatRetryFailureMessage(
   const trimmed = errorMessage?.trim();
   return trimmed ? `Failed after ${label}: ${trimmed}` : `Failed after ${label}.`;
 }
+
+const MAX_LISTING_PHOTO_URLS = 4;
+
+/**
+ * Validates (`http:`/`https:`), deduplicates, and caps search-grid photo URLs
+ * at 4 items per Listing. Returns `undefined` when no valid URLs are present.
+ */
+export function collectPhotoUrls(
+  candidates: Iterable<string | null | undefined>,
+  maxCount = MAX_LISTING_PHOTO_URLS,
+): string[] | undefined {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const candidate of candidates) {
+    if (result.length >= maxCount) {
+      break;
+    }
+    if (typeof candidate !== 'string') {
+      continue;
+    }
+    const trimmed = candidate.trim();
+    if (!trimmed) {
+      continue;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        continue;
+      }
+      const normalized = parsed.toString();
+      if (seen.has(normalized)) {
+        continue;
+      }
+      seen.add(normalized);
+      result.push(normalized);
+    } catch {
+      // Ignore malformed candidate URL
+    }
+  }
+
+  return result.length > 0 ? result : undefined;
+}

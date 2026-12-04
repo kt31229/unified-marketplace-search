@@ -35,3 +35,15 @@ _Avoid_: Saved listing, favorite, bookmark, watched item
 **Facebook City Hub**:
 A configured regional Facebook Marketplace city endpoint queried sequentially as part of a nationwide sweep.
 _Avoid_: Hub query, city query, location hub
+
+**Reference Target**:
+A named garment or fabric print the user is hunting for, grouping one or more **Reference Images** of that print.
+_Avoid_: Target print, wanted item, template, query object
+
+**Reference Image**:
+An individual garment photograph or cropped fabric swatch belonging to a **Reference Target**.
+_Avoid_: Sample photo, template photo, query image
+
+**Visual Match**:
+A local image-similarity result linking a **Listing** to its highest-scoring **Reference Target**, **Reference Image**, and matched photo.
+_Avoid_: Image hit, detection, match score

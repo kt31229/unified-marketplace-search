@@ -10,6 +10,7 @@ import {
   CreateWatchlistEntryRequestSchema,
   LoadMoreRequestSchema,
   MarketplaceIdSchema,
+  RescoreRequestSchema,
   SearchRequestSchema,
   UpdateEbayCredentialsInputSchema,
   UpdateSavedSearchInputSchema,
@@ -32,6 +33,13 @@ import { ensureBaseDirectories, getProfileDir, resolveDataDir } from './paths.ts
 import { SearchOrchestrator } from './search-orchestrator.ts';
 import { SecretsStore, type RawEbayCredentials } from './secrets.ts';
 import { ThumbnailCache } from './thumbnails.ts';
+import { VisionSidecarManager, type VisionSidecarTransport } from './vision-sidecar-manager.ts';
+import { VisualScorer } from './visual-scorer.ts';
+import {
+  discoverReferenceTargets,
+  resolveReferenceImagesDir,
+  resolveSafeReferenceImagePath,
+} from './visual-reference-library.ts';
 
 export type TeardownHook = () => Promise<void> | void;
 
@@ -41,12 +49,15 @@ export interface CreateAppDeps {
   staticDir?: string;
   fetchImpl?: FetchLike;
   thumbnailFetch?: FetchLike;
+  visualPhotoFetch?: FetchLike;
   clock?: ClockFn;
   sleep?: SleepFn;
   adapters?: Partial<Record<MarketplaceId, MarketplaceAdapter>>;
   browserTransport?: BrowserTransport;
   browserSessionManager?: BrowserSessionManager;
   browserIdleTimeoutMs?: number;
+  visionSidecarTransport?: VisionSidecarTransport;
+  visionSidecarManager?: VisionSidecarManager;
   onShutdown?: () => Promise<void> | void;
   onOpenBrowserSession?: (marketplace: BrowserMarketplaceId, url?: string) => Promise<void> | void;
   onResetBrowserProfile?: (marketplace: BrowserMarketplaceId) => Promise<void> | void;
@@ -63,6 +74,7 @@ export interface AppInstance {
   dataDir: string;
   secretsStore: SecretsStore;
   browserSessionManager: BrowserSessionManager;
+  visionSidecarManager: VisionSidecarManager;
   registerTeardown: (hook: TeardownHook) => void;
   shutdown: () => Promise<void>;
 }
@@ -114,6 +126,16 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
   };
   registerTeardown(() => browserSessionManager.shutdown());
 
+  const visionSidecarManager =
+    deps.visionSidecarManager ??
+    new VisionSidecarManager({
+      dataDir,
+      getIdleTimeoutMinutes: () => database.settings.getSettings().visualSidecarIdleTimeoutMinutes,
+      transport: deps.visionSidecarTransport,
+      clock: deps.clock,
+    });
+  registerTeardown(() => visionSidecarManager.shutdown());
+
   const defaultEbayAdapter = createEbayAdapter({
     fetchImpl: deps.fetchImpl,
     clock: deps.clock,
@@ -139,10 +161,17 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     facebook: deps.adapters?.facebook ?? defaultFacebookAdapter,
   };
 
+  const visualScorer = new VisualScorer({
+    visionSidecarManager,
+    getSettings: () => database.settings.getSettings(),
+    photoFetch: deps.visualPhotoFetch ?? deps.fetchImpl,
+  });
+
   const orchestrator = new SearchOrchestrator({
     adapters,
     getSettings: () => database.settings.getSettings(),
     secretsStore,
+    visualScorer,
     clock: deps.clock,
     sleep: deps.sleep,
   });
@@ -307,6 +336,31 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
         });
       });
     });
+  });
+
+  app.post('/api/searches/:runId/rescore', async (c) => {
+    const runId = c.req.param('runId');
+    if (!orchestrator.hasRun(runId)) {
+      return c.json({ error: 'Search run not found' }, 404);
+    }
+
+    let referenceTargetIds: string[] | null | undefined;
+    try {
+      const rawBody = await c.req.json();
+      const parsed = RescoreRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return c.json({ error: 'Invalid rescore request', details: parsed.error.flatten() }, 400);
+      }
+      referenceTargetIds = parsed.data.referenceTargetIds;
+    } catch {
+      // Optional JSON body
+    }
+
+    const result = await orchestrator.rescoreRun(runId, referenceTargetIds);
+    if (!result) {
+      return c.json({ error: 'Search run not found' }, 404);
+    }
+    return c.json(result, 200);
   });
 
   app.post('/api/searches/:runId/retry/:marketplace', async (c) => {
@@ -513,6 +567,83 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     });
   });
 
+  const buildVisualTargetsPayload = () => {
+    const settings = database.settings.getSettings();
+    const resolvedReferenceImagesDir = resolveReferenceImagesDir(settings.referenceImagesDir);
+    const discovered = discoverReferenceTargets(resolvedReferenceImagesDir);
+    return {
+      referenceImagesDir: settings.referenceImagesDir,
+      resolvedReferenceImagesDir,
+      exists: discovered.exists,
+      targets: discovered.targets,
+      activeReferenceTargetIds: settings.activeReferenceTargetIds,
+    };
+  };
+
+  app.get('/api/visual/targets', (c) => {
+    return c.json(buildVisualTargetsPayload());
+  });
+
+  app.post('/api/visual/rescan', async (c) => {
+    const payload = buildVisualTargetsPayload();
+    if (!visionSidecarManager.isInstalled()) {
+      const sidecarStatus = await visionSidecarManager.getStatus();
+      return c.json({
+        ...payload,
+        indexResult: null,
+        sidecarStatus,
+      });
+    }
+
+    const indexOp = await visionSidecarManager.indexReferences({
+      referenceDir: payload.resolvedReferenceImagesDir,
+      forceRebuild: false,
+    });
+    return c.json({
+      ...payload,
+      indexResult: indexOp.result,
+      sidecarStatus: indexOp.status,
+    });
+  });
+
+  app.get('/api/visual/status', async (c) => {
+    return c.json(await visionSidecarManager.getStatus());
+  });
+
+  app.post('/api/visual/sidecar/start', async (c) => {
+    return c.json(await visionSidecarManager.start());
+  });
+
+  app.post('/api/visual/sidecar/stop', async (c) => {
+    return c.json(await visionSidecarManager.stop());
+  });
+
+  app.post('/api/visual/index/rebuild', async (c) => {
+    const settings = database.settings.getSettings();
+    const resolvedDir = resolveReferenceImagesDir(settings.referenceImagesDir);
+    const result = await visionSidecarManager.indexReferences({
+      referenceDir: resolvedDir,
+      forceRebuild: true,
+    });
+    return c.json(result);
+  });
+
+  app.get('/api/visual/reference-image', (c) => {
+    const requestedPath = c.req.query('path') ?? '';
+    const settings = database.settings.getSettings();
+    const resolvedDir = resolveReferenceImagesDir(settings.referenceImagesDir);
+    const resolved = resolveSafeReferenceImagePath(resolvedDir, requestedPath);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.error }, resolved.status);
+    }
+
+    const bytes = fs.readFileSync(resolved.filePath);
+    return c.body(new Uint8Array(bytes), 200, {
+      'Content-Type': resolved.contentType,
+      'Cache-Control': 'private, max-age=60',
+    });
+  });
+
   app.post('/api/browser/:marketplace/open-session', async (c) => {
     const mpParsed = BrowserMarketplaceIdSchema.safeParse(c.req.param('marketplace'));
     if (!mpParsed.success) {
@@ -629,6 +760,7 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     dataDir,
     secretsStore,
     browserSessionManager,
+    visionSidecarManager,
     registerTeardown,
     shutdown,
   };

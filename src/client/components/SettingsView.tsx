@@ -14,8 +14,11 @@ import {
   type MarketplaceId,
   type MarketplaceRetrySettings,
   type SettingsResponse,
+  type VisionSidecarStatus,
+  type VisualIndexRebuildResponse,
 } from '../../shared/index.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { formatVisionSidecarStatusLabel, getVisionSidecarBadgeClass } from './vision-status.ts';
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -54,6 +57,12 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
   const [facebookCooldownProfile, setFacebookCooldownProfile] =
     useState<FacebookCooldownProfile>('conservative');
 
+  // Visual Recognition state
+  const [referenceImagesDir, setReferenceImagesDir] = useState('');
+  const [visualIdleTimeoutInput, setVisualIdleTimeoutInput] = useState('15');
+  const [sidecarStatus, setSidecarStatus] = useState<VisionSidecarStatus | null>(null);
+  const [sidecarBusy, setSidecarBusy] = useState<'start' | 'stop' | 'rebuild' | null>(null);
+
   // Profile Reset <dialog> state
   const [resetTarget, setResetTarget] = useState<BrowserMarketplaceId | null>(null);
   const [openingProfile, setOpeningProfile] = useState<BrowserMarketplaceId | null>(null);
@@ -70,21 +79,30 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
     setHubs(res.settings.facebookCityHubs.map((h) => ({ ...h })));
     setFacebookCooldownProfile(res.settings.facebookCooldownProfile ?? 'conservative');
     setRetrySettings(res.settings.retrySettings ?? createDefaultMarketplaceRetrySettings());
+    setReferenceImagesDir(res.settings.referenceImagesDir ?? '');
+    setVisualIdleTimeoutInput(String(res.settings.visualSidecarIdleTimeoutMinutes ?? 15));
   };
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetchImpl('/api/settings')
-      .then(async (res) => {
+    Promise.all([
+      fetchImpl('/api/settings').then(async (res) => {
         if (!res.ok) {
           throw new Error(`Failed to load settings (${res.status})`);
         }
         return (await res.json()) as SettingsResponse;
-      })
-      .then((json) => {
+      }),
+      fetchImpl('/api/visual/status')
+        .then(async (res) => (res.ok ? ((await res.json()) as VisionSidecarStatus) : null))
+        .catch(() => null),
+    ])
+      .then(([settingsJson, visualStatusJson]) => {
         if (active) {
-          syncFromResponse(json);
+          syncFromResponse(settingsJson);
+          if (visualStatusJson) {
+            setSidecarStatus(visualStatusJson);
+          }
           setErrorMessage(null);
         }
       })
@@ -775,6 +793,210 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
             );
           })}
         </div>
+      </section>
+
+      {/* Visual Recognition */}
+      <section className="panel-box flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="m-0 text-base font-semibold text-slate-900">Visual Recognition</h2>
+            <p className="m-0 text-xs text-slate-600">
+              Configure local <strong>Reference Targets</strong>, GPU sidecar lifecycle, and idle
+              VRAM unload timeout.
+            </p>
+          </div>
+          <span
+            data-testid="settings-sidecar-status"
+            className={`rounded-full border px-2.5 py-1 text-xs font-medium ${getVisionSidecarBadgeClass(
+              sidecarStatus?.status ?? null,
+            )}`}
+          >
+            {formatVisionSidecarStatusLabel(sidecarStatus)}
+          </span>
+        </div>
+
+        {sidecarStatus?.errorMessage && (
+          <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {sidecarStatus.errorMessage}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={
+              sidecarBusy !== null ||
+              !sidecarStatus ||
+              sidecarStatus.status === 'not_installed' ||
+              sidecarStatus.status === 'ready' ||
+              sidecarStatus.status === 'starting'
+            }
+            onClick={() => {
+              setSidecarBusy('start');
+              setStatusMessage(null);
+              setErrorMessage(null);
+              void fetchImpl('/api/visual/sidecar/start', { method: 'POST' })
+                .then(async (res) => {
+                  const json = (await res.json()) as VisionSidecarStatus;
+                  setSidecarStatus(json);
+                  if (json.status === 'ready') {
+                    setStatusMessage('Vision sidecar started.');
+                  } else if (json.errorMessage) {
+                    setErrorMessage(json.errorMessage);
+                  }
+                })
+                .catch((err: unknown) => {
+                  setErrorMessage(
+                    err instanceof Error ? err.message : 'Failed to start vision sidecar.',
+                  );
+                })
+                .finally(() => setSidecarBusy(null));
+            }}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            {sidecarBusy === 'start' ? 'Starting…' : 'Start sidecar'}
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              sidecarBusy !== null ||
+              !sidecarStatus ||
+              sidecarStatus.status === 'idle' ||
+              sidecarStatus.status === 'not_installed'
+            }
+            onClick={() => {
+              setSidecarBusy('stop');
+              setStatusMessage(null);
+              setErrorMessage(null);
+              void fetchImpl('/api/visual/sidecar/stop', { method: 'POST' })
+                .then(async (res) => {
+                  const json = (await res.json()) as VisionSidecarStatus;
+                  setSidecarStatus(json);
+                  setStatusMessage('Vision sidecar stopped.');
+                })
+                .catch((err: unknown) => {
+                  setErrorMessage(
+                    err instanceof Error ? err.message : 'Failed to stop vision sidecar.',
+                  );
+                })
+                .finally(() => setSidecarBusy(null));
+            }}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            {sidecarBusy === 'stop' ? 'Stopping…' : 'Stop sidecar'}
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              sidecarBusy !== null || !sidecarStatus || sidecarStatus.status === 'not_installed'
+            }
+            onClick={() => {
+              setSidecarBusy('rebuild');
+              setStatusMessage(null);
+              setErrorMessage(null);
+              void fetchImpl('/api/visual/index/rebuild', { method: 'POST' })
+                .then(async (res) => {
+                  const json = (await res.json()) as VisualIndexRebuildResponse;
+                  setSidecarStatus(json.status);
+                  if (json.ok && json.result) {
+                    setStatusMessage(
+                      `Rebuilt Reference Index: ${json.result.totalImages} images (${json.result.indexedCount} indexed).`,
+                    );
+                  } else {
+                    setErrorMessage(
+                      json.status.errorMessage ?? 'Failed to rebuild Reference Index.',
+                    );
+                  }
+                })
+                .catch((err: unknown) => {
+                  setErrorMessage(
+                    err instanceof Error ? err.message : 'Failed to rebuild Reference Index.',
+                  );
+                })
+                .finally(() => setSidecarBusy(null));
+            }}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            {sidecarBusy === 'rebuild' ? 'Rebuilding…' : 'Rebuild Reference Index'}
+          </button>
+
+          {sidecarStatus && sidecarStatus.status === 'ready' && (
+            <span className="text-xs text-slate-600 tabular">
+              Index: {sidecarStatus.indexImageCount} images across {sidecarStatus.indexTargetCount}{' '}
+              targets
+            </span>
+          )}
+        </div>
+
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const trimmed = referenceImagesDir.trim();
+            const parsedTimeout = Number.parseInt(visualIdleTimeoutInput, 10);
+            const clampedTimeout = Math.max(
+              1,
+              Math.min(240, Number.isFinite(parsedTimeout) ? parsedTimeout : 15),
+            );
+            setVisualIdleTimeoutInput(String(clampedTimeout));
+            void putSettings(
+              {
+                settings: {
+                  referenceImagesDir: trimmed || null,
+                  visualSidecarIdleTimeoutMinutes: clampedTimeout,
+                },
+              },
+              'Failed to save visual recognition settings',
+            ).then((res) => {
+              if (res) {
+                setStatusMessage('Visual recognition settings saved.');
+              }
+            });
+          }}
+        >
+          <div className="flex min-w-[260px] flex-1 flex-col gap-1">
+            <label htmlFor="reference-images-dir" className="text-xs font-medium text-slate-700">
+              Reference images directory
+            </label>
+            <input
+              id="reference-images-dir"
+              type="text"
+              value={referenceImagesDir}
+              onChange={(e) => setReferenceImagesDir(e.target.value)}
+              placeholder="./reference_images (default)"
+              aria-describedby="reference-images-dir-hint"
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
+            />
+            <span id="reference-images-dir-hint" className="text-[11px] text-slate-500">
+              One subfolder per Reference Target, or loose image files in the root folder.
+            </span>
+          </div>
+
+          <div className="flex w-48 flex-col gap-1">
+            <label htmlFor="visual-idle-timeout" className="text-xs font-medium text-slate-700">
+              Idle unload timeout (minutes)
+            </label>
+            <input
+              id="visual-idle-timeout"
+              type="number"
+              min={1}
+              max={240}
+              value={visualIdleTimeoutInput}
+              onChange={(e) => setVisualIdleTimeoutInput(e.target.value)}
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 tabular"
+            />
+            <span className="text-[11px] text-slate-500">Default: 15 minutes (1–240).</span>
+          </div>
+
+          <button
+            type="submit"
+            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+          >
+            Save visual settings
+          </button>
+        </form>
       </section>
 
       {/* Browser Sessions & Profiles */}

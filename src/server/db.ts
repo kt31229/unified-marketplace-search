@@ -132,6 +132,39 @@ const MIGRATIONS: Migration[] = [
       );
     },
   },
+  {
+    version: 6,
+    apply: (db) => {
+      db.exec(`ALTER TABLE app_settings ADD COLUMN reference_images_dir TEXT;`);
+      db.exec(`ALTER TABLE app_settings ADD COLUMN active_reference_target_ids_json TEXT;`);
+      db.exec(
+        `ALTER TABLE app_settings ADD COLUMN visual_sidecar_idle_timeout_minutes INTEGER DEFAULT 15;`,
+      );
+      db.exec(
+        `ALTER TABLE app_settings ADD COLUMN default_visual_match_threshold REAL DEFAULT 0.65;`,
+      );
+      db.exec(
+        `UPDATE app_settings
+         SET visual_sidecar_idle_timeout_minutes = COALESCE(visual_sidecar_idle_timeout_minutes, 15),
+             default_visual_match_threshold = COALESCE(default_visual_match_threshold, 0.65);`,
+      );
+    },
+  },
+  {
+    version: 7,
+    apply: (db) => {
+      const hasTable = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saved_searches'")
+        .get();
+      if (!hasTable) {
+        return;
+      }
+      const cols = db.prepare('PRAGMA table_info(saved_searches)').all() as Array<{ name: string }>;
+      if (!cols.some((col) => col.name === 'visual_match_config_json')) {
+        db.exec(`ALTER TABLE saved_searches ADD COLUMN visual_match_config_json TEXT;`);
+      }
+    },
+  },
 ];
 
 export interface AppSettingsRow {
@@ -143,6 +176,10 @@ export interface AppSettingsRow {
   facebook_city_hubs_json: string;
   facebook_cooldown_profile: string | null;
   retry_settings_json: string | null;
+  reference_images_dir: string | null;
+  active_reference_target_ids_json: string | null;
+  visual_sidecar_idle_timeout_minutes: number | null;
+  default_visual_match_threshold: number | null;
 }
 
 export class SettingsRepository {
@@ -159,7 +196,11 @@ export class SettingsRepository {
           facebook_radius_miles,
           facebook_city_hubs_json,
           facebook_cooldown_profile,
-          retry_settings_json
+          retry_settings_json,
+          reference_images_dir,
+          active_reference_target_ids_json,
+          visual_sidecar_idle_timeout_minutes,
+          default_visual_match_threshold
         FROM app_settings
         WHERE id = 1`,
       )
@@ -180,6 +221,12 @@ export class SettingsRepository {
       retrySettings: row.retry_settings_json
         ? JSON.parse(row.retry_settings_json)
         : createDefaultMarketplaceRetrySettings(),
+      referenceImagesDir: row.reference_images_dir ?? null,
+      activeReferenceTargetIds: row.active_reference_target_ids_json
+        ? JSON.parse(row.active_reference_target_ids_json)
+        : null,
+      visualSidecarIdleTimeoutMinutes: row.visual_sidecar_idle_timeout_minutes ?? 15,
+      defaultVisualMatchThreshold: row.default_visual_match_threshold ?? 0.65,
     });
   }
 
@@ -197,6 +244,16 @@ export class SettingsRepository {
       retrySettings: partial.retrySettings
         ? { ...current.retrySettings, ...partial.retrySettings }
         : current.retrySettings,
+      referenceImagesDir:
+        partial.referenceImagesDir === ''
+          ? null
+          : partial.referenceImagesDir !== undefined
+            ? partial.referenceImagesDir
+            : current.referenceImagesDir,
+      activeReferenceTargetIds:
+        partial.activeReferenceTargetIds !== undefined
+          ? partial.activeReferenceTargetIds
+          : current.activeReferenceTargetIds,
     });
 
     const stmt = this.db.prepare(`
@@ -210,6 +267,10 @@ export class SettingsRepository {
         facebook_city_hubs_json = :facebookCityHubsJson,
         facebook_cooldown_profile = :facebookCooldownProfile,
         retry_settings_json = :retrySettingsJson,
+        reference_images_dir = :referenceImagesDir,
+        active_reference_target_ids_json = :activeReferenceTargetIdsJson,
+        visual_sidecar_idle_timeout_minutes = :visualSidecarIdleTimeoutMinutes,
+        default_visual_match_threshold = :defaultVisualMatchThreshold,
         updated_at = :updatedAt
       WHERE id = 1
     `);
@@ -223,6 +284,13 @@ export class SettingsRepository {
       facebookCityHubsJson: JSON.stringify(merged.facebookCityHubs),
       facebookCooldownProfile: merged.facebookCooldownProfile,
       retrySettingsJson: JSON.stringify(merged.retrySettings),
+      referenceImagesDir: merged.referenceImagesDir,
+      activeReferenceTargetIdsJson:
+        merged.activeReferenceTargetIds === null
+          ? null
+          : JSON.stringify(merged.activeReferenceTargetIds),
+      visualSidecarIdleTimeoutMinutes: merged.visualSidecarIdleTimeoutMinutes,
+      defaultVisualMatchThreshold: merged.defaultVisualMatchThreshold,
       updatedAt: new Date().toISOString(),
     });
 
