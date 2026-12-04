@@ -9,9 +9,13 @@ import { formatVisionSidecarStatusLabel, getVisionSidecarBadgeClass } from './vi
 
 export interface VisualMatchingViewProps {
   fetchImpl: FetchLike;
+  onActiveReferenceTargetIdsChange?: (ids: string[] | null) => void;
 }
 
-export function VisualMatchingView({ fetchImpl }: VisualMatchingViewProps) {
+export function VisualMatchingView({
+  fetchImpl,
+  onActiveReferenceTargetIdsChange,
+}: VisualMatchingViewProps) {
   const [data, setData] = useState<VisualTargetsResponse | null>(null);
   const [sidecarStatus, setSidecarStatus] = useState<VisionSidecarStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -100,6 +104,7 @@ export function VisualMatchingView({ fetchImpl }: VisualMatchingViewProps) {
 
     const previous = data.activeReferenceTargetIds;
     setData({ ...data, activeReferenceTargetIds: nextActive });
+    onActiveReferenceTargetIdsChange?.(nextActive);
     setSavingSelection(true);
     setErrorMessage(null);
 
@@ -118,6 +123,7 @@ export function VisualMatchingView({ fetchImpl }: VisualMatchingViewProps) {
       }
     } catch (err) {
       setData((prev) => (prev ? { ...prev, activeReferenceTargetIds: previous } : prev));
+      onActiveReferenceTargetIdsChange?.(previous);
       setErrorMessage(
         err instanceof Error ? err.message : 'Failed to save active Reference Targets.',
       );

@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   CreateSavedSearchInputSchema,
   SavedSearchSchema,
+  SavedSearchVisualMatchConfigSchema,
   UpdateSavedSearchInputSchema,
   type CreateSavedSearchInput,
   type SavedSearch,
@@ -16,12 +17,16 @@ interface SavedSearchRow {
   unified_filters_json: string;
   marketplaces_json: string;
   sort_order: string;
+  visual_match_config_json: string | null;
   created_at: string;
   last_run_at: string | null;
   display_order: number;
 }
 
 function mapRowToSavedSearch(row: SavedSearchRow): SavedSearch {
+  const rawVisualConfig = row.visual_match_config_json
+    ? JSON.parse(row.visual_match_config_json)
+    : {};
   return SavedSearchSchema.parse({
     id: row.id,
     name: row.name,
@@ -29,6 +34,7 @@ function mapRowToSavedSearch(row: SavedSearchRow): SavedSearch {
     unifiedFilters: JSON.parse(row.unified_filters_json),
     marketplaces: JSON.parse(row.marketplaces_json),
     sortOrder: row.sort_order,
+    visualMatchConfig: SavedSearchVisualMatchConfigSchema.parse(rawVisualConfig),
     createdAt: row.created_at,
     lastRunAt: row.last_run_at,
   });
@@ -50,6 +56,7 @@ export class SavedSearchesRepository {
           unified_filters_json,
           marketplaces_json,
           sort_order,
+          visual_match_config_json,
           created_at,
           last_run_at,
           display_order
@@ -70,6 +77,7 @@ export class SavedSearchesRepository {
         unified_filters_json,
         marketplaces_json,
         sort_order,
+        visual_match_config_json,
         created_at,
         last_run_at,
         display_order
@@ -89,6 +97,10 @@ export class SavedSearchesRepository {
       .get() as { next_order: number } | undefined;
     const displayOrder = minRow?.next_order ?? 0;
 
+    const visualMatchConfig = parsed.visualMatchConfig
+      ? SavedSearchVisualMatchConfigSchema.parse(parsed.visualMatchConfig)
+      : SavedSearchVisualMatchConfigSchema.parse({});
+
     const stmt = this.db.prepare(`
       INSERT INTO saved_searches (
         id,
@@ -97,6 +109,7 @@ export class SavedSearchesRepository {
         unified_filters_json,
         marketplaces_json,
         sort_order,
+        visual_match_config_json,
         created_at,
         last_run_at,
         display_order
@@ -107,6 +120,7 @@ export class SavedSearchesRepository {
         :unifiedFiltersJson,
         :marketplacesJson,
         :sortOrder,
+        :visualMatchConfigJson,
         :createdAt,
         NULL,
         :displayOrder
@@ -120,6 +134,7 @@ export class SavedSearchesRepository {
       unifiedFiltersJson: JSON.stringify(parsed.unifiedFilters),
       marketplacesJson: JSON.stringify(parsed.marketplaces),
       sortOrder: parsed.sortOrder,
+      visualMatchConfigJson: parsed.visualMatchConfig ? JSON.stringify(visualMatchConfig) : null,
       createdAt: nowIso,
       displayOrder,
     });
@@ -131,6 +146,7 @@ export class SavedSearchesRepository {
       unifiedFilters: parsed.unifiedFilters,
       marketplaces: parsed.marketplaces,
       sortOrder: parsed.sortOrder,
+      visualMatchConfig,
       createdAt: nowIso,
       lastRunAt: null,
     });
@@ -150,6 +166,9 @@ export class SavedSearchesRepository {
       ...(parsed.unifiedFilters !== undefined ? { unifiedFilters: parsed.unifiedFilters } : {}),
       ...(parsed.marketplaces !== undefined ? { marketplaces: parsed.marketplaces } : {}),
       ...(parsed.sortOrder !== undefined ? { sortOrder: parsed.sortOrder } : {}),
+      ...(parsed.visualMatchConfig !== undefined
+        ? { visualMatchConfig: parsed.visualMatchConfig }
+        : {}),
     });
 
     const stmt = this.db.prepare(`
@@ -159,7 +178,8 @@ export class SavedSearchesRepository {
         keywords = :keywords,
         unified_filters_json = :unifiedFiltersJson,
         marketplaces_json = :marketplacesJson,
-        sort_order = :sortOrder
+        sort_order = :sortOrder,
+        visual_match_config_json = :visualMatchConfigJson
       WHERE id = :id
     `);
     stmt.setAllowBareNamedParameters(true);
@@ -170,6 +190,9 @@ export class SavedSearchesRepository {
       unifiedFiltersJson: JSON.stringify(merged.unifiedFilters),
       marketplacesJson: JSON.stringify(merged.marketplaces),
       sortOrder: merged.sortOrder,
+      visualMatchConfigJson: merged.visualMatchConfig
+        ? JSON.stringify(merged.visualMatchConfig)
+        : null,
     });
 
     return merged;

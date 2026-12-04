@@ -42,6 +42,16 @@ function sameSortedStrings(a: readonly string[], b: readonly string[]): boolean 
   return sa.every((val, idx) => val === sb[idx]);
 }
 
+function sameTargetIdLists(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  if (a === null && b === null) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  return sameSortedStrings(a, b);
+}
+
 function isSavedSearchDirty(
   saved: SavedSearch | null,
   draft: {
@@ -49,6 +59,10 @@ function isSavedSearchDirty(
     unifiedFilters: UnifiedFilter;
     marketplaces: readonly MarketplaceId[];
     sortOrder: SortOrder;
+    visualMatchEnabled: boolean;
+    activeReferenceTargetIds: readonly string[] | null;
+    visualHighlightThreshold: number;
+    defaultVisualMatchThreshold: number;
   },
 ): boolean {
   if (!saved) {
@@ -61,6 +75,24 @@ function isSavedSearchDirty(
     return true;
   }
   if (!sameSortedStrings(saved.marketplaces, draft.marketplaces)) {
+    return true;
+  }
+
+  const savedVisual = saved.visualMatchConfig ?? {
+    enabled: false,
+    referenceTargetIds: null,
+    highlightThreshold: draft.defaultVisualMatchThreshold,
+  };
+  if (savedVisual.enabled !== draft.visualMatchEnabled) {
+    return true;
+  }
+  if (!sameTargetIdLists(savedVisual.referenceTargetIds, draft.activeReferenceTargetIds)) {
+    return true;
+  }
+  if (
+    Math.round(savedVisual.highlightThreshold * 100) !==
+    Math.round(draft.visualHighlightThreshold * 100)
+  ) {
     return true;
   }
 
@@ -130,6 +162,8 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
   ]);
   const [sortOrder, setSortOrder] = useState<SortOrder>('relevance');
   const [visualMatchEnabled, setVisualMatchEnabled] = useState(false);
+  const [activeReferenceTargetIds, setActiveReferenceTargetIds] = useState<string[] | null>(null);
+  const [visualHighlightThreshold, setVisualHighlightThreshold] = useState(0.65);
   const [defaultVisualMatchThreshold, setDefaultVisualMatchThreshold] = useState(0.65);
 
   const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
@@ -142,6 +176,8 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
 
   const runSeqRef = useRef(0);
   const hasExplicitFilterStateRef = useRef(false);
+  const hasExplicitReferenceTargetsRef = useRef(false);
+  const hasExplicitVisualThresholdRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -162,6 +198,15 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
         setDefaultFilterBaseline(seeded);
         if (typeof json.settings.defaultVisualMatchThreshold === 'number') {
           setDefaultVisualMatchThreshold(json.settings.defaultVisualMatchThreshold);
+          if (!hasExplicitVisualThresholdRef.current) {
+            setVisualHighlightThreshold(json.settings.defaultVisualMatchThreshold);
+          }
+        }
+        if (
+          !hasExplicitReferenceTargetsRef.current &&
+          json.settings.activeReferenceTargetIds !== undefined
+        ) {
+          setActiveReferenceTargetIds(json.settings.activeReferenceTargetIds);
         }
         if (!hasExplicitFilterStateRef.current) {
           setUnifiedFilters((prev) => ({
@@ -252,7 +297,15 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
     if (watchlistedKeys.has(key)) {
       void removeWatchlistEntry(listing.marketplace, listing.marketplaceListingId);
     } else {
-      void saveWatchlistSnapshot(listing);
+      void saveWatchlistSnapshot({
+        marketplace: listing.marketplace,
+        marketplaceListingId: listing.marketplaceListingId,
+        url: listing.url,
+        title: listing.title,
+        price: listing.price,
+        shippingPrice: listing.shippingPrice,
+        thumbnailUrl: listing.thumbnailUrl,
+      });
     }
   };
 
@@ -308,8 +361,22 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
         unifiedFilters,
         marketplaces: enabledMarketplaces,
         sortOrder,
+        visualMatchEnabled,
+        activeReferenceTargetIds,
+        visualHighlightThreshold,
+        defaultVisualMatchThreshold,
       }),
-    [activeSavedSearch, keywords, unifiedFilters, enabledMarketplaces, sortOrder],
+    [
+      activeSavedSearch,
+      keywords,
+      unifiedFilters,
+      enabledMarketplaces,
+      sortOrder,
+      visualMatchEnabled,
+      activeReferenceTargetIds,
+      visualHighlightThreshold,
+      defaultVisualMatchThreshold,
+    ],
   );
 
   const handleOpenSaveDialog = () => {
@@ -339,6 +406,11 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
           unifiedFilters,
           marketplaces: enabledMarketplaces,
           sortOrder,
+          visualMatchConfig: {
+            enabled: visualMatchEnabled,
+            referenceTargetIds: activeReferenceTargetIds,
+            highlightThreshold: visualHighlightThreshold,
+          },
         }),
       });
       if (!response.ok) {
@@ -357,13 +429,38 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
 
   const handleSelectSavedSearch = (item: SavedSearch) => {
     hasExplicitFilterStateRef.current = true;
+    hasExplicitReferenceTargetsRef.current = true;
+    hasExplicitVisualThresholdRef.current = true;
+    const nextVisualConfig = item.visualMatchConfig ?? {
+      enabled: false,
+      referenceTargetIds: null,
+      highlightThreshold: defaultVisualMatchThreshold,
+    };
+
     setSavedSearchError(null);
     setActiveSavedSearchId(item.id);
     setKeywords(item.keywords);
     setUnifiedFilters(structuredClone(item.unifiedFilters));
     setEnabledMarketplaces([...item.marketplaces]);
     setSortOrder(item.sortOrder);
+    setVisualMatchEnabled(nextVisualConfig.enabled);
+    setActiveReferenceTargetIds(
+      nextVisualConfig.referenceTargetIds ? [...nextVisualConfig.referenceTargetIds] : null,
+    );
+    setVisualHighlightThreshold(nextVisualConfig.highlightThreshold);
     setActiveView('search');
+
+    void fetchImpl('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          activeReferenceTargetIds: nextVisualConfig.referenceTargetIds,
+        },
+      }),
+    }).catch(() => {
+      // Non-fatal if settings endpoint is unavailable in isolated tests
+    });
 
     runSeqRef.current += 1;
     setPendingRunRequest({
@@ -372,6 +469,10 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
       unifiedFilters: structuredClone(item.unifiedFilters),
       marketplaces: [...item.marketplaces],
       sortOrder: item.sortOrder,
+      visualMatchEnabled: nextVisualConfig.enabled,
+      referenceTargetIds: nextVisualConfig.referenceTargetIds
+        ? [...nextVisualConfig.referenceTargetIds]
+        : null,
     });
 
     void fetchImpl(`/api/saved-searches/${item.id}/run`, { method: 'POST' })
@@ -414,6 +515,11 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
           unifiedFilters,
           marketplaces: enabledMarketplaces,
           sortOrder,
+          visualMatchConfig: {
+            enabled: visualMatchEnabled,
+            referenceTargetIds: activeReferenceTargetIds,
+            highlightThreshold: visualHighlightThreshold,
+          },
         }),
       });
       if (!response.ok) {
@@ -565,6 +671,12 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
             onSortOrderChange={setSortOrder}
             visualMatchEnabled={visualMatchEnabled}
             onVisualMatchEnabledChange={setVisualMatchEnabled}
+            activeReferenceTargetIds={activeReferenceTargetIds}
+            visualHighlightThreshold={visualHighlightThreshold}
+            onVisualHighlightThresholdChange={(next) => {
+              hasExplicitVisualThresholdRef.current = true;
+              setVisualHighlightThreshold(next);
+            }}
             defaultVisualMatchThreshold={defaultVisualMatchThreshold}
             pendingRunRequest={pendingRunRequest}
             watchlistedKeys={watchlistedKeys}
@@ -582,7 +694,15 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
           />
         )}
 
-        {activeView === 'visual_matching' && <VisualMatchingView fetchImpl={fetchImpl} />}
+        {activeView === 'visual_matching' && (
+          <VisualMatchingView
+            fetchImpl={fetchImpl}
+            onActiveReferenceTargetIdsChange={(nextIds) => {
+              hasExplicitReferenceTargetsRef.current = true;
+              setActiveReferenceTargetIds(nextIds);
+            }}
+          />
+        )}
 
         {activeView === 'settings' && <SettingsView fetchImpl={fetchImpl} />}
       </main>
