@@ -671,7 +671,7 @@ describe('Saved Searches Sidebar UI', () => {
     await screen.findByText('roller rabbit pajamas Result');
     await userEvent.hover(visualToggle);
     const visualPopover = screen.getByRole('region', { name: /Visual Match options/i });
-    expect(visualPopover).toHaveTextContent('2 of 2 targets selected');
+    expect(visualPopover).toHaveTextContent('2 of 2 Reference Targets selected');
     await userEvent.click(
       within(visualPopover).getByRole('button', { name: /Re-score loaded Listings/i }),
     );

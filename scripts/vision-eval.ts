@@ -16,7 +16,7 @@ export interface VisionEvalArgs {
   forceRebuild: boolean;
 }
 
-export interface ScoreMatch {
+export interface EvalMatchResult {
   score: number;
   patchScore: number;
   colorScore: number;
@@ -37,7 +37,7 @@ function printHelp(): void {
       '  npm run vision:eval -- --photos=<dir> [--ref-dir=./reference_images] [--sidecar-url=http://127.0.0.1:8123]',
       '',
       'Options:',
-      '  --photos=<dir>        Folder of sample positive/negative photos to score (required)',
+      '  --photos=<dir>        Folder of local test photos to score (required)',
       '  --ref-dir=<dir>       Reference Images directory (default: ./reference_images)',
       '  --sidecar-url=<url>   Optional running sidecar URL (default: auto-spawn from local venv)',
       '  --targets=<csv>       Optional comma-separated Reference Target IDs to filter',
@@ -255,7 +255,7 @@ async function main(): Promise<number> {
       throw new Error(`POST /score failed (${scoreRes.status}): ${await scoreRes.text()}`);
     }
     const scoreBody = (await scoreRes.json()) as {
-      results: Record<string, ScoreMatch | null>;
+      results: Record<string, EvalMatchResult | null>;
     };
 
     const rows = listings.map((entry) => ({

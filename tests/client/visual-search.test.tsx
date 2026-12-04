@@ -516,7 +516,7 @@ describe('Search Visual Match UI & card comparison', () => {
     const popover = screen.getByRole('region', { name: /Visual Match options/i });
     expect(popover).toBeVisible();
     expect(popover).toHaveAttribute('popover');
-    expect(popover).toHaveTextContent('1 of 2 targets selected');
+    expect(popover).toHaveTextContent('1 of 2 Reference Targets selected');
     const rescoreBtn = within(popover).getByRole('button', { name: /Re-score loaded Listings/i });
     expect(rescoreBtn).toBeDisabled();
     await user.unhover(visualToggle);

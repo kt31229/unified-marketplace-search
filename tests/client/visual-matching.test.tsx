@@ -257,6 +257,42 @@ function createWorkbenchFetchMock(initialSidecarStatus: VisionSidecarStatus['sta
               skippedCount: 3,
               removedCount: 0,
               elapsedMs: 15,
+              targets: [
+                {
+                  id: 'polar-bears',
+                  name: 'polar-bears',
+                  imageCount: 2,
+                  swatchCount: 1,
+                  images: [
+                    {
+                      id: 'polar-bears/full.png',
+                      relativePath: 'polar-bears/full.png',
+                      isSwatch: false,
+                      masked: true,
+                    },
+                    {
+                      id: 'polar-bears/fabric-swatch.jpg',
+                      relativePath: 'polar-bears/fabric-swatch.jpg',
+                      isSwatch: true,
+                      masked: false,
+                    },
+                  ],
+                },
+                {
+                  id: 'red-stripes',
+                  name: 'red-stripes',
+                  imageCount: 1,
+                  swatchCount: 1,
+                  images: [
+                    {
+                      id: 'red-stripes/swatch.png',
+                      relativePath: 'red-stripes/swatch.png',
+                      isSwatch: true,
+                      masked: false,
+                    },
+                  ],
+                },
+              ],
             };
       return new Response(
         JSON.stringify({
@@ -320,13 +356,20 @@ describe('Visual Matching tab, Reference Target gallery, and Settings configurat
     });
     expect(shuttleCheckbox).not.toBeChecked();
 
-    // Rescan folder fetches POST /api/visual/rescan and renders new target + indexing feedback
+    // Pre-index labels show Auto-mask and Swatch
+    expect(within(polarCard).getByText('Auto-mask')).toBeInTheDocument();
+    expect(within(polarCard).getByText('Swatch')).toBeInTheDocument();
+
+    // Rescan folder fetches POST /api/visual/rescan and renders new target + indexing feedback + post-index masked status
     const rescanBtn = screen.getByRole('button', { name: /rescan folder/i });
     await user.click(rescanBtn);
 
     const stripesCard = await screen.findByTestId('reference-target-red-stripes');
     expect(within(stripesCard).getByText('red-stripes')).toBeInTheDocument();
     expect(await screen.findByText(/indexed 1, skipped 3/i)).toBeInTheDocument();
+    expect(within(polarCard).getByText('Masked')).toBeInTheDocument();
+    expect(within(polarCard).getByText('Unmasked (swatch)')).toBeInTheDocument();
+    expect(within(stripesCard).getByText('Unmasked (swatch)')).toBeInTheDocument();
   });
 
   it('displays live sidecar/GPU status badge in Visual Matching tab', async () => {

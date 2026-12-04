@@ -28,6 +28,11 @@ import { WatchlistView } from './components/WatchlistView.tsx';
 
 export type WorkbenchView = 'search' | 'watchlist' | 'visual_matching' | 'settings';
 
+const DEFAULT_SAVED_SEARCH_VISUAL_CONFIG = {
+  enabled: false,
+  referenceTargetIds: null,
+} as const;
+
 export interface AppProps {
   fetchImpl?: FetchLike;
   initialView?: WorkbenchView;
@@ -79,8 +84,7 @@ function isSavedSearchDirty(
   }
 
   const savedVisual = saved.visualMatchConfig ?? {
-    enabled: false,
-    referenceTargetIds: null,
+    ...DEFAULT_SAVED_SEARCH_VISUAL_CONFIG,
     highlightThreshold: draft.defaultVisualMatchThreshold,
   };
   if (savedVisual.enabled !== draft.visualMatchEnabled) {
@@ -432,8 +436,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
     hasExplicitReferenceTargetsRef.current = true;
     hasExplicitVisualThresholdRef.current = true;
     const nextVisualConfig = item.visualMatchConfig ?? {
-      enabled: false,
-      referenceTargetIds: null,
+      ...DEFAULT_SAVED_SEARCH_VISUAL_CONFIG,
       highlightThreshold: defaultVisualMatchThreshold,
     };
 
