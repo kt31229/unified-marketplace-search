@@ -7,6 +7,7 @@ import { App } from '../../src/client/App.tsx';
 import {
   createDefaultAppSettings,
   type SettingsResponse,
+  type VisionSidecarStatus,
   type VisualTargetsResponse,
 } from '../../src/shared/index.ts';
 
@@ -83,9 +84,20 @@ function createInitialVisualTargets(): VisualTargetsResponse {
   };
 }
 
-function createWorkbenchFetchMock() {
+function createWorkbenchFetchMock(initialSidecarStatus: VisionSidecarStatus['status'] = 'idle') {
   let settingsState = createMockSettingsResponse();
   let targetsState = createInitialVisualTargets();
+  let sidecarState: VisionSidecarStatus = {
+    status: initialSidecarStatus,
+    gpuName: initialSidecarStatus === 'ready' ? 'RTX 5070 Ti' : null,
+    cudaAvailable: initialSidecarStatus === 'ready',
+    modelsLoaded: initialSidecarStatus === 'ready',
+    idleTimeoutMinutes: 15,
+    indexImageCount: initialSidecarStatus === 'ready' ? 3 : 0,
+    indexTargetCount: initialSidecarStatus === 'ready' ? 2 : 0,
+    pipelineVersion: initialSidecarStatus === 'ready' ? 'birefnet-dinov2-vitl14_reg-lab-v1' : null,
+    errorMessage: null,
+  };
   const calls: Array<{ url: string; method: string; body?: unknown }> = [];
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -115,6 +127,10 @@ function createWorkbenchFetchMock() {
           referenceImagesDir: settingsState.settings.referenceImagesDir,
           activeReferenceTargetIds: settingsState.settings.activeReferenceTargetIds,
         };
+        sidecarState = {
+          ...sidecarState,
+          idleTimeoutMinutes: settingsState.settings.visualSidecarIdleTimeoutMinutes,
+        };
       }
       return new Response(JSON.stringify(settingsState), {
         status: 200,
@@ -143,6 +159,72 @@ function createWorkbenchFetchMock() {
       });
     }
 
+    if (url === '/api/visual/status' && method === 'GET') {
+      return new Response(JSON.stringify(sidecarState), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url === '/api/visual/sidecar/start' && method === 'POST') {
+      sidecarState = {
+        ...sidecarState,
+        status: 'ready',
+        gpuName: 'RTX 5070 Ti',
+        cudaAvailable: true,
+        modelsLoaded: true,
+        indexImageCount: 3,
+        indexTargetCount: 2,
+      };
+      return new Response(JSON.stringify(sidecarState), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url === '/api/visual/sidecar/stop' && method === 'POST') {
+      sidecarState = {
+        ...sidecarState,
+        status: 'idle',
+        gpuName: null,
+        cudaAvailable: false,
+        modelsLoaded: false,
+      };
+      return new Response(JSON.stringify(sidecarState), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url === '/api/visual/index/rebuild' && method === 'POST') {
+      sidecarState = {
+        ...sidecarState,
+        status: 'ready',
+        gpuName: 'RTX 5070 Ti',
+        cudaAvailable: true,
+        modelsLoaded: true,
+        indexImageCount: 3,
+        indexTargetCount: 2,
+      };
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: sidecarState,
+          result: {
+            totalImages: 3,
+            indexedCount: 3,
+            skippedCount: 0,
+            removedCount: 0,
+            elapsedMs: 42,
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
+    }
+
     if (url === '/api/visual/rescan' && method === 'POST') {
       targetsState = {
         ...targetsState,
@@ -166,10 +248,27 @@ function createWorkbenchFetchMock() {
           },
         ],
       };
-      return new Response(JSON.stringify(targetsState), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      const indexResult =
+        sidecarState.status === 'not_installed'
+          ? null
+          : {
+              totalImages: 4,
+              indexedCount: 1,
+              skippedCount: 3,
+              removedCount: 0,
+              elapsedMs: 15,
+            };
+      return new Response(
+        JSON.stringify({
+          ...targetsState,
+          indexResult,
+          sidecarStatus: sidecarState,
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
     }
 
     return new Response(JSON.stringify({ error: `Unhandled ${method} ${url}` }), { status: 404 });
@@ -221,17 +320,25 @@ describe('Visual Matching tab, Reference Target gallery, and Settings configurat
     });
     expect(shuttleCheckbox).not.toBeChecked();
 
-    // Rescan folder fetches POST /api/visual/rescan and renders new target
+    // Rescan folder fetches POST /api/visual/rescan and renders new target + indexing feedback
     const rescanBtn = screen.getByRole('button', { name: /rescan folder/i });
     await user.click(rescanBtn);
 
     const stripesCard = await screen.findByTestId('reference-target-red-stripes');
     expect(within(stripesCard).getByText('red-stripes')).toBeInTheDocument();
+    expect(await screen.findByText(/indexed 1, skipped 3/i)).toBeInTheDocument();
   });
 
-  it('configures and saves referenceImagesDir in Settings', async () => {
+  it('displays live sidecar/GPU status badge in Visual Matching tab', async () => {
+    const { fetchMock } = createWorkbenchFetchMock('ready');
+    render(<App fetchImpl={fetchMock} initialView="visual_matching" />);
+
+    expect(await screen.findByText(/Ready — RTX 5070 Ti/i)).toBeInTheDocument();
+  });
+
+  it('configures and saves referenceImagesDir, idle timeout, and sidecar lifecycle controls in Settings', async () => {
     const user = userEvent.setup();
-    const { fetchMock, getSettings } = createWorkbenchFetchMock();
+    const { fetchMock, getSettings, calls } = createWorkbenchFetchMock('idle');
 
     render(<App fetchImpl={fetchMock} initialView="settings" />);
 
@@ -239,11 +346,38 @@ describe('Visual Matching tab, Reference Target gallery, and Settings configurat
     await user.clear(dirInput);
     await user.type(dirInput, 'D:\\MyPrints\\Refs');
 
-    const saveDirBtn = screen.getByRole('button', { name: /save reference folder/i });
+    const timeoutInput = screen.getByLabelText(/idle unload timeout/i);
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, '30');
+
+    const saveDirBtn = screen.getByRole('button', { name: /save visual settings/i });
     await user.click(saveDirBtn);
 
     await waitFor(() => {
       expect(getSettings().settings.referenceImagesDir).toBe('D:\\MyPrints\\Refs');
+      expect(getSettings().settings.visualSidecarIdleTimeoutMinutes).toBe(30);
     });
+
+    // Live sidecar status starts Idle, Start sidecar transitions to Ready — RTX 5070 Ti
+    expect(screen.getByText(/^Idle$/i)).toBeInTheDocument();
+    const startBtn = screen.getByRole('button', { name: /start sidecar/i });
+    await user.click(startBtn);
+
+    expect(await screen.findByText(/Ready — RTX 5070 Ti/i)).toBeInTheDocument();
+
+    // Rebuild Reference Index
+    const rebuildBtn = screen.getByRole('button', { name: /rebuild reference index/i });
+    await user.click(rebuildBtn);
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === '/api/visual/index/rebuild' && c.method === 'POST')).toBe(
+        true,
+      );
+    });
+    expect(await screen.findByText(/Rebuilt Reference Index/i)).toBeInTheDocument();
+
+    // Stop sidecar transitions back to Idle
+    const stopBtn = screen.getByRole('button', { name: /stop sidecar/i });
+    await user.click(stopBtn);
+    expect(await screen.findByText(/^Idle$/i)).toBeInTheDocument();
   });
 });

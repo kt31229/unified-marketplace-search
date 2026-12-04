@@ -317,12 +317,59 @@ export const ReferenceTargetSchema = z.object({
 
 export type ReferenceTarget = z.infer<typeof ReferenceTargetSchema>;
 
+export const VisionSidecarStatusValueSchema = z.enum([
+  'ready',
+  'idle',
+  'not_installed',
+  'starting',
+  'error',
+]);
+
+export type VisionSidecarStatusValue = z.infer<typeof VisionSidecarStatusValueSchema>;
+
+export const VisionSidecarStatusSchema = z.object({
+  status: VisionSidecarStatusValueSchema,
+  gpuName: z.string().nullable().default(null),
+  cudaAvailable: z.boolean().default(false),
+  modelsLoaded: z.boolean().default(false),
+  idleTimeoutMinutes: z.number().int().min(1).max(240).default(15),
+  indexImageCount: z.number().int().nonnegative().default(0),
+  indexTargetCount: z.number().int().nonnegative().default(0),
+  pipelineVersion: z.string().nullable().default(null),
+  errorMessage: z.string().nullable().default(null),
+});
+
+export type VisionSidecarStatus = z.infer<typeof VisionSidecarStatusSchema>;
+
+export const VisionSidecarHealthResponseSchema = VisionSidecarStatusSchema;
+export type VisionSidecarHealthResponse = VisionSidecarStatus;
+
+export const VisualIndexSummarySchema = z.object({
+  totalImages: z.number().int().nonnegative(),
+  indexedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  removedCount: z.number().int().nonnegative(),
+  elapsedMs: z.number().int().nonnegative(),
+});
+
+export type VisualIndexSummary = z.infer<typeof VisualIndexSummarySchema>;
+
+export const VisualIndexRebuildResponseSchema = z.object({
+  ok: z.boolean(),
+  status: VisionSidecarStatusSchema,
+  result: VisualIndexSummarySchema.nullable(),
+});
+
+export type VisualIndexRebuildResponse = z.infer<typeof VisualIndexRebuildResponseSchema>;
+
 export const VisualTargetsResponseSchema = z.object({
   referenceImagesDir: z.string().nullable(),
   resolvedReferenceImagesDir: z.string(),
   exists: z.boolean(),
   targets: z.array(ReferenceTargetSchema),
   activeReferenceTargetIds: z.array(z.string().min(1)).nullable(),
+  indexResult: VisualIndexSummarySchema.nullable().optional(),
+  sidecarStatus: VisionSidecarStatusSchema.optional(),
 });
 
 export type VisualTargetsResponse = z.infer<typeof VisualTargetsResponseSchema>;

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useId, useState } from 'react';
-import type { ReferenceTarget, VisualTargetsResponse } from '../../shared/index.ts';
+import type {
+  ReferenceTarget,
+  VisionSidecarStatus,
+  VisualTargetsResponse,
+} from '../../shared/index.ts';
 import type { FetchLike } from './SettingsView.tsx';
+import { formatVisionSidecarStatusLabel, getVisionSidecarBadgeClass } from './vision-status.ts';
 
 export interface VisualMatchingViewProps {
   fetchImpl: FetchLike;
@@ -8,6 +13,7 @@ export interface VisualMatchingViewProps {
 
 export function VisualMatchingView({ fetchImpl }: VisualMatchingViewProps) {
   const [data, setData] = useState<VisualTargetsResponse | null>(null);
+  const [sidecarStatus, setSidecarStatus] = useState<VisionSidecarStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [rescanning, setRescanning] = useState(false);
   const [savingSelection, setSavingSelection] = useState(false);
@@ -19,12 +25,19 @@ export function VisualMatchingView({ fetchImpl }: VisualMatchingViewProps) {
     setLoading(true);
     setErrorMessage(null);
     try {
-      const res = await fetchImpl('/api/visual/targets');
-      if (!res.ok) {
-        throw new Error(`Failed to load Reference Targets (${res.status})`);
+      const [targetsRes, statusRes] = await Promise.all([
+        fetchImpl('/api/visual/targets'),
+        fetchImpl('/api/visual/status').catch(() => null),
+      ]);
+      if (!targetsRes.ok) {
+        throw new Error(`Failed to load Reference Targets (${targetsRes.status})`);
       }
-      const json = (await res.json()) as VisualTargetsResponse;
+      const json = (await targetsRes.json()) as VisualTargetsResponse;
       setData(json);
+      if (statusRes?.ok) {
+        const statusJson = (await statusRes.json()) as VisionSidecarStatus;
+        setSidecarStatus(statusJson);
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to load Reference Targets.');
     } finally {
@@ -47,9 +60,17 @@ export function VisualMatchingView({ fetchImpl }: VisualMatchingViewProps) {
       }
       const json = (await res.json()) as VisualTargetsResponse;
       setData(json);
-      setStatusMessage(
-        `Scanned ${json.targets.length} Reference Target${json.targets.length === 1 ? '' : 's'}.`,
-      );
+      if (json.sidecarStatus) {
+        setSidecarStatus(json.sidecarStatus);
+      }
+      const targetLabel = `${json.targets.length} Reference Target${json.targets.length === 1 ? '' : 's'}`;
+      if (json.indexResult) {
+        setStatusMessage(
+          `Scanned ${targetLabel} (indexed ${json.indexResult.indexedCount}, skipped ${json.indexResult.skippedCount}).`,
+        );
+      } else {
+        setStatusMessage(`Scanned ${targetLabel}.`);
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to rescan folder.');
     } finally {
@@ -121,6 +142,16 @@ export function VisualMatchingView({ fetchImpl }: VisualMatchingViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {sidecarStatus && (
+            <span
+              data-testid="visual-sidecar-badge"
+              className={`rounded-full border px-2.5 py-1 text-xs font-medium ${getVisionSidecarBadgeClass(
+                sidecarStatus.status,
+              )}`}
+            >
+              Sidecar: {formatVisionSidecarStatusLabel(sidecarStatus)}
+            </span>
+          )}
           {data && (
             <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 tabular">
               {activeCount} of {data.targets.length} active
