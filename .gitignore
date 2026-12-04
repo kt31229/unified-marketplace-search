@@ -11,3 +11,6 @@ coverage/
 secrets.json
 .scratch/
 reference_images/
+__pycache__/
+*.py[cod]
+.pytest_cache/
