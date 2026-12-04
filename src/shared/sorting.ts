@@ -7,6 +7,8 @@ import {
   type WatchlistSortOrder,
 } from './schemas.ts';
 
+export type ClientSortMode = SortOrder | 'visual_match';
+
 export interface SortListingsOptions {
   includeKnownShippingInPriceSort?: boolean;
 }
@@ -151,6 +153,44 @@ export function sortListings(
     return MARKETPLACE_IDS.indexOf(a.marketplace) - MARKETPLACE_IDS.indexOf(b.marketplace);
   });
 
+  return copy;
+}
+
+/**
+ * Post-fetch display sorting supporting native SortOrder modes plus client-only `'visual_match'`
+ * ranking globally descending by `visualMatch.score` with unscored Listings at the bottom.
+ */
+export function sortListingsForDisplay(
+  listings: readonly Listing[],
+  sortMode: ClientSortMode,
+  options: SortListingsOptions = {},
+): Listing[] {
+  if (sortMode !== 'visual_match') {
+    return sortListings(listings, sortMode, options);
+  }
+
+  const copy = [...listings];
+  copy.sort((a, b) => {
+    const scoreA = a.visualMatch?.score;
+    const scoreB = b.visualMatch?.score;
+    if (scoreA != null && scoreB != null) {
+      if (scoreB !== scoreA) {
+        return scoreB - scoreA;
+      }
+    } else if (scoreA != null || scoreB != null) {
+      return scoreA != null ? -1 : 1;
+    }
+
+    const rankDiff = a.adapterRank - b.adapterRank;
+    if (rankDiff !== 0) {
+      return rankDiff;
+    }
+    const mpDiff = MARKETPLACE_IDS.indexOf(a.marketplace) - MARKETPLACE_IDS.indexOf(b.marketplace);
+    if (mpDiff !== 0) {
+      return mpDiff;
+    }
+    return a.marketplaceListingId.localeCompare(b.marketplaceListingId);
+  });
   return copy;
 }
 

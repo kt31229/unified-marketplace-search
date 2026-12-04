@@ -7,10 +7,13 @@ import {
   type MarketplaceStatus,
   type SearchRequest,
   type SearchSseEvent,
+  type SearchVisualMatchRequest,
   type SortOrder,
   type TranslationDiagnostic,
   type UnifiedFilter,
+  type VisualStatusNotice,
 } from '../shared/index.ts';
+import type { VisualScorer } from './visual-scorer.ts';
 import type { SecretsStore } from './secrets.ts';
 import { applyPostFilters } from './adapters/post-filter.ts';
 import {
@@ -38,6 +41,7 @@ interface MarketplaceRunState {
   cursor: unknown;
   page: number;
   hasMore: boolean;
+  batchQueue: Promise<void>;
 }
 
 interface ActiveRunState {
@@ -45,6 +49,8 @@ interface ActiveRunState {
   keywords: string;
   unifiedFilters: UnifiedFilter;
   sortOrder: SortOrder;
+  visualMatch?: SearchVisualMatchRequest;
+  visualStatus?: VisualStatusNotice;
   abortController: AbortController;
   facebookAbortController: AbortController;
   facebookStoppedByUser: boolean;
@@ -60,6 +66,7 @@ export interface SearchOrchestratorOptions {
   adapters: Record<MarketplaceId, MarketplaceAdapter>;
   getSettings: () => AppSettings;
   secretsStore: SecretsStore;
+  visualScorer?: VisualScorer;
   clock?: ClockFn;
   sleep?: SleepFn;
 }
@@ -160,6 +167,7 @@ export class SearchOrchestrator {
   private readonly adapters: Record<MarketplaceId, MarketplaceAdapter>;
   private readonly getSettings: () => AppSettings;
   private readonly secretsStore: SecretsStore;
+  private readonly visualScorer?: VisualScorer;
   private readonly clock: ClockFn;
   private readonly sleep: SleepFn;
   private readonly cache = new Map<string, CacheEntry>();
@@ -171,8 +179,54 @@ export class SearchOrchestrator {
     this.adapters = options.adapters;
     this.getSettings = options.getSettings;
     this.secretsStore = options.secretsStore;
+    this.visualScorer = options.visualScorer;
     this.clock = options.clock ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
+  }
+
+  private async emitListingsBatch(
+    run: ActiveRunState,
+    marketplace: MarketplaceId,
+    listings: Listing[],
+    hasMore: boolean,
+    emit: SseEmitter,
+    cityHub?: string,
+  ): Promise<void> {
+    if (listings.length === 0 || run.abortController.signal.aborted) {
+      return;
+    }
+
+    let finalListings = listings;
+    let visualStatus: VisualStatusNotice | undefined;
+
+    if (run.visualMatch?.enabled && this.visualScorer) {
+      const scored = await this.visualScorer.scoreBatch({
+        listings,
+        referenceTargetIds: run.visualMatch.referenceTargetIds,
+        signal: run.abortController.signal,
+      });
+      finalListings = scored.listings;
+      if (scored.visualStatus) {
+        run.visualStatus = scored.visualStatus;
+        visualStatus = scored.visualStatus;
+      }
+    }
+
+    if (run.abortController.signal.aborted) {
+      return;
+    }
+
+    await emit({
+      event: 'listings_batch',
+      data: {
+        searchRunId: run.runId,
+        marketplace,
+        ...(cityHub ? { cityHub } : {}),
+        listings: finalListings,
+        hasMore,
+        ...(visualStatus ? { visualStatus } : {}),
+      },
+    });
   }
 
   private getCached(key: string): AdapterBatchResult | null {
@@ -249,16 +303,9 @@ export class SearchOrchestrator {
           loadedCount: mpState.status.loadedCount + filtered.length,
         };
         if (filtered.length > 0) {
-          void emit({
-            event: 'listings_batch',
-            data: {
-              searchRunId: run.runId,
-              marketplace,
-              cityHub: batch.cityHub,
-              listings: filtered,
-              hasMore: batch.hasMore,
-            },
-          });
+          mpState.batchQueue = mpState.batchQueue.then(() =>
+            this.emitListingsBatch(run, marketplace, filtered, batch.hasMore, emit, batch.cityHub),
+          );
         }
       },
     };
@@ -486,16 +533,10 @@ export class SearchOrchestrator {
     };
 
     if (!streamedIncrementally && filteredListings.length > 0) {
-      await emit({
-        event: 'listings_batch',
-        data: {
-          searchRunId: run.runId,
-          marketplace,
-          listings: filteredListings,
-          hasMore: result.hasMore,
-        },
-      });
+      await this.emitListingsBatch(run, marketplace, filteredListings, result.hasMore, emit);
     }
+
+    await mpState.batchQueue;
 
     await emit({
       event: 'marketplace_status',
@@ -525,12 +566,20 @@ export class SearchOrchestrator {
       keywords: request.keywords.trim(),
       unifiedFilters: request.unifiedFilters,
       sortOrder: request.sortOrder,
+      visualMatch: request.visualMatch,
       abortController,
       facebookAbortController,
       facebookStoppedByUser: false,
       marketplaces: new Map(),
     };
     this.runs.set(runId, run);
+
+    if (run.visualMatch?.enabled && this.visualScorer && !this.visualScorer.isInstalled()) {
+      run.visualStatus = {
+        status: 'not_installed',
+        message: 'Visual matching sidecar is not installed. Showing unscored Listings.',
+      };
+    }
 
     const diagnosticsEntries: Array<[MarketplaceId, TranslationDiagnostic]> = [];
     const initialStatusEntries: Array<[MarketplaceId, MarketplaceStatus]> = [];
@@ -550,6 +599,7 @@ export class SearchOrchestrator {
         cursor: undefined,
         page: 1,
         hasMore: false,
+        batchQueue: Promise.resolve(),
       });
       diagnosticsEntries.push([mp, toTranslationDiagnostic(translation)]);
       initialStatusEntries.push([mp, initialStatus]);
@@ -561,6 +611,7 @@ export class SearchOrchestrator {
         searchRunId: runId,
         diagnostics: recordFromRunMap(diagnosticsEntries),
         statuses: recordFromRunMap(initialStatusEntries),
+        ...(run.visualStatus ? { visualStatus: run.visualStatus } : {}),
       },
     });
 
@@ -579,6 +630,7 @@ export class SearchOrchestrator {
       data: {
         searchRunId: runId,
         statuses: finalStatuses,
+        ...(run.visualStatus ? { visualStatus: run.visualStatus } : {}),
       },
     });
   }
@@ -700,16 +752,10 @@ export class SearchOrchestrator {
         };
 
         if (!streamedIncrementally && filtered.length > 0) {
-          await emit({
-            event: 'listings_batch',
-            data: {
-              searchRunId: run.runId,
-              marketplace: mp,
-              listings: filtered,
-              hasMore: result.hasMore,
-            },
-          });
+          await this.emitListingsBatch(run, mp, filtered, result.hasMore, emit);
         }
+
+        await mpState.batchQueue;
 
         await emit({
           event: 'marketplace_status',
@@ -729,6 +775,7 @@ export class SearchOrchestrator {
       data: {
         searchRunId: run.runId,
         statuses,
+        ...(run.visualStatus ? { visualStatus: run.visualStatus } : {}),
       },
     });
 
@@ -798,6 +845,7 @@ export class SearchOrchestrator {
       cursor: undefined,
       page: 1,
       hasMore: false,
+      batchQueue: Promise.resolve(),
     });
 
     await emit({
