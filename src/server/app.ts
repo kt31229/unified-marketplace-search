@@ -32,6 +32,7 @@ import { ensureBaseDirectories, getProfileDir, resolveDataDir } from './paths.ts
 import { SearchOrchestrator } from './search-orchestrator.ts';
 import { SecretsStore, type RawEbayCredentials } from './secrets.ts';
 import { ThumbnailCache } from './thumbnails.ts';
+import { VisionSidecarManager, type VisionSidecarTransport } from './vision-sidecar-manager.ts';
 import {
   discoverReferenceTargets,
   resolveReferenceImagesDir,
@@ -46,12 +47,15 @@ export interface CreateAppDeps {
   staticDir?: string;
   fetchImpl?: FetchLike;
   thumbnailFetch?: FetchLike;
+  visualPhotoFetch?: FetchLike;
   clock?: ClockFn;
   sleep?: SleepFn;
   adapters?: Partial<Record<MarketplaceId, MarketplaceAdapter>>;
   browserTransport?: BrowserTransport;
   browserSessionManager?: BrowserSessionManager;
   browserIdleTimeoutMs?: number;
+  visionSidecarTransport?: VisionSidecarTransport;
+  visionSidecarManager?: VisionSidecarManager;
   onShutdown?: () => Promise<void> | void;
   onOpenBrowserSession?: (marketplace: BrowserMarketplaceId, url?: string) => Promise<void> | void;
   onResetBrowserProfile?: (marketplace: BrowserMarketplaceId) => Promise<void> | void;
@@ -68,6 +72,7 @@ export interface AppInstance {
   dataDir: string;
   secretsStore: SecretsStore;
   browserSessionManager: BrowserSessionManager;
+  visionSidecarManager: VisionSidecarManager;
   registerTeardown: (hook: TeardownHook) => void;
   shutdown: () => Promise<void>;
 }
@@ -118,6 +123,16 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     teardownHooks.push(hook);
   };
   registerTeardown(() => browserSessionManager.shutdown());
+
+  const visionSidecarManager =
+    deps.visionSidecarManager ??
+    new VisionSidecarManager({
+      dataDir,
+      getIdleTimeoutMinutes: () => database.settings.getSettings().visualSidecarIdleTimeoutMinutes,
+      transport: deps.visionSidecarTransport,
+      clock: deps.clock,
+    });
+  registerTeardown(() => visionSidecarManager.shutdown());
 
   const defaultEbayAdapter = createEbayAdapter({
     fetchImpl: deps.fetchImpl,
@@ -535,8 +550,48 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     return c.json(buildVisualTargetsPayload());
   });
 
-  app.post('/api/visual/rescan', (c) => {
-    return c.json(buildVisualTargetsPayload());
+  app.post('/api/visual/rescan', async (c) => {
+    const payload = buildVisualTargetsPayload();
+    if (!visionSidecarManager.isInstalled()) {
+      const sidecarStatus = await visionSidecarManager.getStatus();
+      return c.json({
+        ...payload,
+        indexResult: null,
+        sidecarStatus,
+      });
+    }
+
+    const indexOp = await visionSidecarManager.indexReferences({
+      referenceDir: payload.resolvedReferenceImagesDir,
+      forceRebuild: false,
+    });
+    return c.json({
+      ...payload,
+      indexResult: indexOp.result,
+      sidecarStatus: indexOp.status,
+    });
+  });
+
+  app.get('/api/visual/status', async (c) => {
+    return c.json(await visionSidecarManager.getStatus());
+  });
+
+  app.post('/api/visual/sidecar/start', async (c) => {
+    return c.json(await visionSidecarManager.start());
+  });
+
+  app.post('/api/visual/sidecar/stop', async (c) => {
+    return c.json(await visionSidecarManager.stop());
+  });
+
+  app.post('/api/visual/index/rebuild', async (c) => {
+    const settings = database.settings.getSettings();
+    const resolvedDir = resolveReferenceImagesDir(settings.referenceImagesDir);
+    const result = await visionSidecarManager.indexReferences({
+      referenceDir: resolvedDir,
+      forceRebuild: true,
+    });
+    return c.json(result);
   });
 
   app.get('/api/visual/reference-image', (c) => {
@@ -671,6 +726,7 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     dataDir,
     secretsStore,
     browserSessionManager,
+    visionSidecarManager,
     registerTeardown,
     shutdown,
   };
