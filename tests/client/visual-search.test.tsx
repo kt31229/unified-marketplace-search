@@ -316,10 +316,17 @@ describe('Search Visual Match UI & card comparison', () => {
     expect(within(screen.getByTestId('listing-grid')).getAllByRole('article')).toHaveLength(3);
 
     // Hovering score pill reveals popover="hint" tooltip with target name, Photo 2, and Reference Image
+    const pillAnchorMatch = (highPill.getAttribute('style') ?? '').match(
+      /anchor-name:\s*(--visual-pill-[^;]+)/,
+    );
+    expect(pillAnchorMatch).not.toBeNull();
     await user.hover(highPill);
     const tooltip = screen.getByRole('tooltip');
     expect(tooltip).toBeVisible();
     expect(tooltip).toHaveAttribute('popover', 'hint');
+    expect(tooltip.getAttribute('style') ?? '').toContain(
+      `position-anchor: ${pillAnchorMatch![1]}`,
+    );
     expect(tooltip).toHaveTextContent('Polar Bears Fleece');
     expect(tooltip).toHaveTextContent('Photo 2');
     const refImg = within(tooltip).getByRole('img');
@@ -554,5 +561,35 @@ describe('Search Visual Match UI & card comparison', () => {
       expect(cards[1]).toContain('42%');
     });
     expect(screen.getByText(/1 match ≥ 65%/i)).toBeInTheDocument();
+  });
+
+  it('keeps the Visual Match popover anchored and open across the hover bridge onto Re-score loaded Listings', async () => {
+    const { fetchMock } = createBaseFetchMock({});
+
+    render(<App fetchImpl={fetchMock} />);
+
+    const visualToggle = await screen.findByRole('button', { name: 'Visual Match' });
+    expect(visualToggle.getAttribute('style') ?? '').toContain(
+      'anchor-name: --visual-match-trigger',
+    );
+
+    fireEvent.mouseEnter(visualToggle);
+    const popover = screen.getByRole('region', { name: /Visual Match options/i });
+    expect(popover).toBeVisible();
+    expect(popover.getAttribute('style') ?? '').toContain(
+      'position-anchor: --visual-match-trigger',
+    );
+
+    // Moving across the gap from the button into the popover keeps it open
+    fireEvent.mouseLeave(visualToggle);
+    fireEvent.mouseEnter(popover);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(popover).toBeVisible();
+
+    // Leaving the popover closes it after the hover-bridge delay
+    fireEvent.mouseLeave(popover);
+    await waitFor(() => {
+      expect(popover).not.toBeVisible();
+    });
   });
 });

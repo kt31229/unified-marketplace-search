@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { MARKETPLACE_LABELS, type Listing, type VisualMatch } from '../../shared/index.ts';
 
 function formatUsd(amount: number): string {
@@ -7,6 +7,14 @@ function formatUsd(amount: number): string {
 
 function buildReferenceImageUrl(relativePath: string): string {
   return `/api/visual/reference-image?path=${encodeURIComponent(relativePath)}`;
+}
+
+function supportsBlockStartAnchor(): boolean {
+  return (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('position-area', 'block-start')
+  );
 }
 
 function VisualScorePill({
@@ -19,12 +27,33 @@ function VisualScorePill({
   onCompare: () => void;
 }) {
   const tooltipId = useId();
+  const anchorName = `--visual-pill-${tooltipId.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [hintOpen, setHintOpen] = useState(false);
 
   const scorePct = Math.round(visualMatch.score * 100);
   const thresholdPct = Math.round(threshold * 100);
   const isMatch = scorePct >= thresholdPct;
+
+  const syncFallbackPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    const popover = popoverRef.current;
+    if (!trigger || !popover || supportsBlockStartAnchor()) {
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const popoverWidth = popover.offsetWidth || 200;
+    const popoverHeight = popover.offsetHeight || 66;
+    const flipBelow = rect.top < popoverHeight + 14;
+    popover.style.top = flipBelow
+      ? `${rect.bottom + 6}px`
+      : `${Math.max(8, rect.top - popoverHeight - 6)}px`;
+    popover.style.left = `${Math.max(
+      8,
+      Math.min(rect.left + rect.width / 2 - popoverWidth / 2, window.innerWidth - popoverWidth - 8),
+    )}px`;
+  }, []);
 
   useEffect(() => {
     const el = popoverRef.current as
@@ -37,6 +66,7 @@ function VisualScorePill({
       return;
     }
     if (hintOpen) {
+      syncFallbackPosition();
       if (typeof el.showPopover === 'function') {
         try {
           el.showPopover();
@@ -51,11 +81,12 @@ function VisualScorePill({
         // Ignore if already closed
       }
     }
-  }, [hintOpen]);
+  }, [hintOpen, syncFallbackPosition]);
 
   return (
     <span className="relative inline-flex items-center">
       <button
+        ref={triggerRef}
         type="button"
         onClick={onCompare}
         onMouseEnter={() => setHintOpen(true)}
@@ -64,6 +95,7 @@ function VisualScorePill({
         onBlur={() => setHintOpen(false)}
         aria-describedby={tooltipId}
         {...({ interestfor: tooltipId } as Record<string, string>)}
+        style={{ anchorName } as CSSProperties}
         className={
           isMatch
             ? 'visual-score-pill visual-score-pill-match'
@@ -78,6 +110,7 @@ function VisualScorePill({
         role="tooltip"
         hidden={!hintOpen}
         {...({ popover: 'hint' } as Record<string, string>)}
+        style={{ positionAnchor: anchorName } as CSSProperties}
         className={hintOpen ? 'visual-hint-popover :popover-open' : 'visual-hint-popover'}
       >
         <div className="flex items-center gap-2">

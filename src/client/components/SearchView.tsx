@@ -4,6 +4,7 @@ import {
   useId,
   useRef,
   useState,
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
 } from 'react';
@@ -35,6 +36,14 @@ function clampThresholdPercent(ratio: number): number {
 import { ListingGrid } from './ListingGrid.tsx';
 import type { FetchLike } from './SettingsView.tsx';
 import { StatusStrip } from './StatusStrip.tsx';
+
+function supportsAnchorPositioning(): boolean {
+  return (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('position-area', 'block-end')
+  );
+}
 
 const FORGIVING_SCROLL_ZONE_PX = 450;
 
@@ -122,7 +131,9 @@ export function SearchView({
   const [isRescoring, setIsRescoring] = useState(false);
   const [visualTargetSummary, setVisualTargetSummary] = useState<string>('All Reference Targets');
   const visualPopoverId = useId();
+  const visualTriggerRef = useRef<HTMLButtonElement | null>(null);
   const visualPopoverRef = useRef<HTMLDivElement | null>(null);
+  const visualCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshVisualTargetSummary = useCallback(() => {
     fetchImpl('/api/visual/targets')
@@ -156,6 +167,43 @@ export function SearchView({
       .catch(() => undefined);
   }, [fetchImpl, activeReferenceTargetIds]);
 
+  const clearVisualCloseTimer = useCallback(() => {
+    if (visualCloseTimerRef.current) {
+      clearTimeout(visualCloseTimerRef.current);
+      visualCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const openVisualPopover = useCallback(() => {
+    clearVisualCloseTimer();
+    refreshVisualTargetSummary();
+    setVisualPopoverOpen(true);
+  }, [clearVisualCloseTimer, refreshVisualTargetSummary]);
+
+  const scheduleCloseVisualPopover = useCallback(() => {
+    clearVisualCloseTimer();
+    visualCloseTimerRef.current = setTimeout(() => {
+      visualCloseTimerRef.current = null;
+      setVisualPopoverOpen(false);
+    }, 150);
+  }, [clearVisualCloseTimer]);
+
+  useEffect(() => {
+    return () => clearVisualCloseTimer();
+  }, [clearVisualCloseTimer]);
+
+  const syncVisualPopoverFallbackPosition = useCallback(() => {
+    const trigger = visualTriggerRef.current;
+    const popover = visualPopoverRef.current;
+    if (!trigger || !popover || supportsAnchorPositioning()) {
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const popoverWidth = popover.offsetWidth || 210;
+    popover.style.top = `${rect.bottom + 6}px`;
+    popover.style.left = `${Math.max(8, Math.min(rect.right - popoverWidth, window.innerWidth - popoverWidth - 8))}px`;
+  }, []);
+
   useEffect(() => {
     refreshVisualTargetSummary();
   }, [refreshVisualTargetSummary]);
@@ -171,6 +219,7 @@ export function SearchView({
       return;
     }
     if (visualPopoverOpen) {
+      syncVisualPopoverFallbackPosition();
       if (typeof el.showPopover === 'function') {
         try {
           if (!el.matches(':popover-open')) {
@@ -189,7 +238,7 @@ export function SearchView({
         // Ignore if already closed
       }
     }
-  }, [visualPopoverOpen]);
+  }, [visualPopoverOpen, syncVisualPopoverFallbackPosition]);
 
   useEffect(() => {
     if (!hasAdjustedThresholdRef.current && visualHighlightThreshold === undefined) {
@@ -752,31 +801,29 @@ export function SearchView({
 
           <span
             className="relative inline-flex items-center"
-            onMouseEnter={() => {
-              refreshVisualTargetSummary();
-              setVisualPopoverOpen(true);
-            }}
-            onMouseLeave={() => setVisualPopoverOpen(false)}
-            onFocus={() => {
-              refreshVisualTargetSummary();
-              setVisualPopoverOpen(true);
-            }}
+            onMouseEnter={openVisualPopover}
+            onMouseLeave={scheduleCloseVisualPopover}
+            onFocus={openVisualPopover}
             onBlur={(e: FocusEvent<HTMLSpanElement>) => {
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                clearVisualCloseTimer();
                 setVisualPopoverOpen(false);
               }
             }}
             onKeyDown={(e: KeyboardEvent<HTMLSpanElement>) => {
               if (e.key === 'Escape') {
+                clearVisualCloseTimer();
                 setVisualPopoverOpen(false);
               }
             }}
           >
             <button
+              ref={visualTriggerRef}
               type="button"
               aria-pressed={visualMatchEnabled}
               aria-describedby={visualPopoverId}
               {...({ interestfor: visualPopoverId } as Record<string, string>)}
+              style={{ anchorName: '--visual-match-trigger' } as CSSProperties}
               onClick={() => onVisualMatchEnabledChange?.(!visualMatchEnabled)}
               className="mp-arm-btn"
             >
@@ -790,6 +837,9 @@ export function SearchView({
               aria-label="Visual Match options"
               hidden={!visualPopoverOpen}
               {...({ popover: 'manual' } as Record<string, string>)}
+              style={{ positionAnchor: '--visual-match-trigger' } as CSSProperties}
+              onMouseEnter={openVisualPopover}
+              onMouseLeave={scheduleCloseVisualPopover}
               className={
                 visualPopoverOpen
                   ? 'visual-rescore-popover :popover-open'

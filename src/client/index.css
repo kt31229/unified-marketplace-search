@@ -194,6 +194,9 @@ body {
 }
 
 dialog.ums-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   padding: 18px 20px;
@@ -250,10 +253,22 @@ dialog.ums-dialog::backdrop {
 
 @supports (position-area: block-start) {
   .visual-hint-popover[popover] {
+    position: fixed;
+    inset: auto;
+    margin: 0 0 6px 0;
+    position-area: block-start;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-start) {
+  .visual-hint-popover[popover] {
+    position: fixed;
     inset: auto;
     margin: 0;
-    position-area: block-start;
-    position-try-fallbacks: flip-block;
   }
 }
 
@@ -269,18 +284,27 @@ dialog.ums-dialog::backdrop {
   padding: 10px 12px;
   box-shadow: var(--shadow-lg);
   min-width: 210px;
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
   z-index: 30;
 }
 
 @supports (position-area: block-end) {
   .visual-rescore-popover[popover] {
+    position: fixed;
+    inset: auto;
+    margin: 6px 0 0 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks:
+      flip-inline,
+      flip-block,
+      flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  .visual-rescore-popover[popover] {
+    position: fixed;
     inset: auto;
     margin: 0;
-    position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline;
   }
 }
 
