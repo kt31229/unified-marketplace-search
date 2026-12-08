@@ -105,6 +105,7 @@ export interface LoopbackSidecarHandleOptions {
   healthTimeoutMs?: number;
   onStop?: () => Promise<void> | void;
   onExit?: (listener: (err?: Error) => void) => void;
+  getStderrTail?: () => string;
 }
 
 function combineSignals(
@@ -143,13 +144,31 @@ async function fetchLoopbackJson<T>(
   init: RequestInit,
   timeoutMs: number,
   externalSignal?: AbortSignal,
+  getStderrTail?: () => string,
 ): Promise<T> {
   const { signal, cleanup } = combineSignals(timeoutMs, externalSignal);
   try {
     const res = await fetchImpl(url, { ...init, signal });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Vision sidecar HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ''}`);
+      let stderrSuffix = '';
+      if (res.status >= 500 && getStderrTail) {
+        const tail = getStderrTail().trim();
+        if (tail) {
+          console.error(`[vision-sidecar] stderr tail:\n${tail}`);
+          const lastLine = tail
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .at(-1);
+          if (lastLine) {
+            stderrSuffix = ` | stderr: ${lastLine.slice(0, 200)}`;
+          }
+        }
+      }
+      throw new Error(
+        `Vision sidecar HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ''}${stderrSuffix}`,
+      );
     }
     return (await res.json()) as T;
   } finally {
@@ -179,6 +198,7 @@ export function createLoopbackSidecarHandle(
         { method: 'GET' },
         healthTimeoutMs,
         signal,
+        options.getStderrTail,
       );
     },
     indexReferences(req, signal) {
@@ -195,6 +215,7 @@ export function createLoopbackSidecarHandle(
         },
         requestTimeoutMs,
         signal,
+        options.getStderrTail,
       );
     },
     scoreBatch(req, signal) {
@@ -208,6 +229,7 @@ export function createLoopbackSidecarHandle(
         },
         requestTimeoutMs,
         signal,
+        options.getStderrTail,
       );
     },
     async stop() {
@@ -346,6 +368,7 @@ export function createDefaultVisionSidecarTransport(): VisionSidecarTransport {
         onExit: (listener) => {
           exitListeners.add(listener);
         },
+        getStderrTail: () => stderrTail,
       });
 
       const deadline = Date.now() + DEFAULT_STARTUP_TIMEOUT_MS;

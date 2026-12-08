@@ -358,4 +358,27 @@ describe('VisionSidecarManager & loopback IPC lifecycle', () => {
     expect(recovered.status).toBe('ready');
     expect(recovered.errorMessage).toBeNull();
   });
+
+  it('appends the last non-empty stderr line to HTTP 5xx errors when getStderrTail is provided', async () => {
+    const stub = await startStubSidecarServer();
+    cleanups.push(() => stub.close());
+    stub.setIndexMode('error_500');
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const handle = createLoopbackSidecarHandle(stub.baseUrl, {
+        getStderrTail: () =>
+          'Traceback (most recent call last):\nRuntimeError: Input type (float) and bias type (Half) mismatch\n\n',
+      });
+
+      await expect(
+        handle.indexReferences({ referenceDir: '/tmp/refs', forceRebuild: false }),
+      ).rejects.toThrow(
+        /Vision sidecar HTTP 500.*\| stderr: RuntimeError: Input type \(float\) and bias type \(Half\) mismatch/,
+      );
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('[vision-sidecar] stderr tail:'));
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });
