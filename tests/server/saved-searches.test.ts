@@ -328,7 +328,7 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
 
     expect(first.database.getUserVersion()).toBeGreaterThanOrEqual(7);
 
-    // Rejects out-of-range highlightThreshold
+    // Rejects out-of-range matchThreshold
     const invalidThresholdRes = await first.app.request('/api/saved-searches', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -341,7 +341,7 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
         visualMatchConfig: {
           enabled: true,
           referenceTargetIds: ['target-1'],
-          highlightThreshold: 0.99,
+          matchThreshold: 0.99,
         },
       }),
     });
@@ -364,7 +364,7 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
     expect(legacyBody.savedSearch.visualMatchConfig).toEqual({
       enabled: false,
       referenceTargetIds: null,
-      highlightThreshold: 0.65,
+      matchThreshold: 0.65,
     });
 
     // Creates Saved Search with explicit visualMatchConfig
@@ -380,7 +380,7 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
         visualMatchConfig: {
           enabled: true,
           referenceTargetIds: ['blue-monkey', 'pink-hearts'],
-          highlightThreshold: 0.72,
+          matchThreshold: 0.72,
         },
       }),
     });
@@ -389,7 +389,7 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
     expect(visualBody.savedSearch.visualMatchConfig).toEqual({
       enabled: true,
       referenceTargetIds: ['blue-monkey', 'pink-hearts'],
-      highlightThreshold: 0.72,
+      matchThreshold: 0.72,
     });
 
     // Updates only visualMatchConfig via PATCH
@@ -400,7 +400,7 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
         visualMatchConfig: {
           enabled: true,
           referenceTargetIds: null,
-          highlightThreshold: 0.8,
+          matchThreshold: 0.8,
         },
       }),
     });
@@ -409,7 +409,7 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
     expect(patchBody.savedSearch.visualMatchConfig).toEqual({
       enabled: true,
       referenceTargetIds: null,
-      highlightThreshold: 0.8,
+      matchThreshold: 0.8,
     });
 
     // Reopen database and verify persistence
@@ -427,12 +427,64 @@ describe('Saved Searches SQLite persistence and HTTP API', () => {
     expect(reloadedVisual?.visualMatchConfig).toEqual({
       enabled: true,
       referenceTargetIds: null,
-      highlightThreshold: 0.8,
+      matchThreshold: 0.8,
     });
     expect(reloadedLegacy?.visualMatchConfig).toEqual({
       enabled: false,
       referenceTargetIds: null,
-      highlightThreshold: 0.65,
+      matchThreshold: 0.65,
+    });
+  });
+
+  it('normalizes legacy highlightThreshold JSON key when reading existing SQLite rows and writes matchThreshold on update', async () => {
+    const dataDir = createTempDataDir();
+    const instance = createApp({ dataDir, env: {} });
+    activeApps.push(instance);
+
+    instance.database.db
+      .prepare(
+        `INSERT INTO saved_searches (
+          id, name, keywords, unified_filters_json, marketplaces_json, sort_order,
+          visual_match_config_json, created_at, last_run_at, display_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+      )
+      .run(
+        'legacy-highlight-row',
+        'Legacy Highlight Row',
+        'fleece',
+        JSON.stringify(createDefaultUnifiedFilter()),
+        JSON.stringify(['ebay']),
+        'newest',
+        JSON.stringify({ enabled: true, referenceTargetIds: null, highlightThreshold: 0.77 }),
+        '2026-12-01T00:00:00.000Z',
+      );
+
+    const listRes = await instance.app.request('/api/saved-searches');
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      savedSearches: Array<{ id: string; visualMatchConfig?: unknown }>;
+    };
+    const row = listBody.savedSearches.find((s) => s.id === 'legacy-highlight-row');
+    expect(row?.visualMatchConfig).toEqual({
+      enabled: true,
+      referenceTargetIds: null,
+      matchThreshold: 0.77,
+    });
+
+    const patchRes = await instance.app.request('/api/saved-searches/legacy-highlight-row', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Migrated Row' }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const rawRow = instance.database.db
+      .prepare('SELECT visual_match_config_json FROM saved_searches WHERE id = ?')
+      .get('legacy-highlight-row') as { visual_match_config_json: string };
+    expect(JSON.parse(rawRow.visual_match_config_json)).toEqual({
+      enabled: true,
+      referenceTargetIds: null,
+      matchThreshold: 0.77,
     });
   });
 });

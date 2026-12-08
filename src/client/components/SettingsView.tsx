@@ -1026,7 +1026,7 @@ export function SettingsView({ fetchImpl, onSettingsUpdated }: SettingsViewProps
                 htmlFor="default-visual-threshold"
                 className="text-xs font-medium text-slate-700"
               >
-                Default highlight threshold (%)
+                Default match threshold (%)
               </label>
               <input
                 id="default-visual-threshold"

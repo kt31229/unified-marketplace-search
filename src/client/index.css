@@ -230,9 +230,9 @@ dialog.ums-dialog::backdrop {
 }
 
 .visual-score-pill-match {
-  background: #dcfce7;
-  color: #166534;
-  border-color: #86efac;
+  background: #dbeafe;
+  color: #1d4ed8;
+  border-color: #93c5fd;
 }
 
 .visual-score-pill-muted {
@@ -580,6 +580,13 @@ dialog.ums-dialog::backdrop {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.listing-card-visual-match {
+  border-color: #3b82f6;
+  box-shadow:
+    0 0 0 1px #3b82f6,
+    var(--shadow-sm);
 }
 
 .listing-thumb-link {

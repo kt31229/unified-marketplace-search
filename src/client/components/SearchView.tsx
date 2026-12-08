@@ -11,6 +11,7 @@ import {
 import {
   MARKETPLACE_IDS,
   MARKETPLACE_LABELS,
+  isVisualMatchAtOrAboveThreshold,
   sortListingsForDisplay,
   validateSearchDraft,
   type BrowserMarketplaceId,
@@ -36,6 +37,10 @@ function clampThresholdPercent(ratio: number): number {
 import { ListingGrid } from './ListingGrid.tsx';
 import type { FetchLike } from './SettingsView.tsx';
 import { StatusStrip } from './StatusStrip.tsx';
+
+function defaultVisualDisplaySort(fetchSortOrder: SortOrder): ClientSortMode {
+  return fetchSortOrder === 'newest' ? 'visual_match_newest' : 'visual_match';
+}
 
 function supportsAnchorPositioning(): boolean {
   return (
@@ -73,8 +78,8 @@ export interface SearchViewProps {
   visualMatchEnabled?: boolean;
   onVisualMatchEnabledChange?: (enabled: boolean) => void;
   activeReferenceTargetIds?: string[] | null;
-  visualHighlightThreshold?: number;
-  onVisualHighlightThresholdChange?: (threshold: number) => void;
+  visualMatchThreshold?: number;
+  onVisualMatchThresholdChange?: (threshold: number) => void;
   defaultVisualMatchThreshold?: number;
   pendingRunRequest: TriggeredSearchRequest | null;
   watchlistedKeys?: ReadonlySet<string>;
@@ -93,8 +98,8 @@ export function SearchView({
   visualMatchEnabled = false,
   onVisualMatchEnabledChange,
   activeReferenceTargetIds,
-  visualHighlightThreshold,
-  onVisualHighlightThresholdChange,
+  visualMatchThreshold,
+  onVisualMatchThresholdChange,
   defaultVisualMatchThreshold = 0.65,
   pendingRunRequest,
   watchlistedKeys,
@@ -240,14 +245,14 @@ export function SearchView({
   }, [visualPopoverOpen, syncVisualPopoverFallbackPosition]);
 
   useEffect(() => {
-    if (!hasAdjustedThresholdRef.current && visualHighlightThreshold === undefined) {
+    if (!hasAdjustedThresholdRef.current && visualMatchThreshold === undefined) {
       setLocalVisualThresholdPct(clampThresholdPercent(defaultVisualMatchThreshold));
     }
-  }, [defaultVisualMatchThreshold, visualHighlightThreshold]);
+  }, [defaultVisualMatchThreshold, visualMatchThreshold]);
 
   const visualThresholdPct =
-    visualHighlightThreshold !== undefined
-      ? clampThresholdPercent(visualHighlightThreshold)
+    visualMatchThreshold !== undefined
+      ? clampThresholdPercent(visualMatchThreshold)
       : localVisualThresholdPct;
 
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -451,7 +456,9 @@ export function SearchView({
     setSessionNotice(null);
     setVisualStatusNotice(null);
     setVisualMatchArmedForRun(effectiveVisualMatchEnabled);
-    setClientSortMode(effectiveVisualMatchEnabled ? 'visual_match' : params.sortOrder);
+    setClientSortMode(
+      effectiveVisualMatchEnabled ? defaultVisualDisplaySort(params.sortOrder) : params.sortOrder,
+    );
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -587,7 +594,7 @@ export function SearchView({
       );
       setPendingBuffer((prev) => prev.map((item) => updatedByKey.get(listingKey(item)) ?? item));
       setVisualMatchArmedForRun(true);
-      setClientSortMode('visual_match');
+      setClientSortMode(defaultVisualDisplaySort(sortOrder));
       setVisualStatusNotice(json.visualStatus ?? null);
       setVisualPopoverOpen(false);
     } catch (error) {
@@ -690,6 +697,7 @@ export function SearchView({
   const activeSortMode: ClientSortMode = showVisualControls ? clientSortMode : sortOrder;
   const visibleListings = allListings.filter((item) => visibleMarketplaces[item.marketplace]);
 
+  const visualThresholdRatio = visualThresholdPct / 100;
   const sortedListings =
     activeSortMode === 'relevance' || activeSortMode === 'newest'
       ? listingPages.flatMap((page) =>
@@ -698,9 +706,13 @@ export function SearchView({
             activeSortMode,
           ),
         )
-      : sortListingsForDisplay(visibleListings, activeSortMode);
+      : sortListingsForDisplay(visibleListings, activeSortMode, {
+          visualMatchThreshold: visualThresholdRatio,
+        });
   const highlightedVisualMatchCount = visibleListings.filter(
-    (item) => item.visualMatch && Math.round(item.visualMatch.score * 100) >= visualThresholdPct,
+    (item) =>
+      item.visualMatch &&
+      isVisualMatchAtOrAboveThreshold(item.visualMatch.score, visualThresholdRatio),
   ).length;
   const hasAnyMore = Object.values(hasMoreByMp).some(Boolean);
 
@@ -928,10 +940,10 @@ export function SearchView({
             {showVisualControls && (
               <div className="flex flex-1 flex-wrap items-center gap-3">
                 <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                  <span>Highlight threshold</span>
+                  <span>Match threshold</span>
                   <input
                     type="range"
-                    aria-label="Highlight threshold"
+                    aria-label="Match threshold"
                     min={30}
                     max={95}
                     step={1}
@@ -940,7 +952,7 @@ export function SearchView({
                       hasAdjustedThresholdRef.current = true;
                       const nextPct = Number(e.target.value);
                       setLocalVisualThresholdPct(nextPct);
-                      onVisualHighlightThresholdChange?.(nextPct / 100);
+                      onVisualMatchThresholdChange?.(nextPct / 100);
                     }}
                     className="w-24 accent-blue-600"
                   />
@@ -958,7 +970,8 @@ export function SearchView({
                     onChange={(e) => setClientSortMode(e.target.value as ClientSortMode)}
                     className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
                   >
-                    <option value="visual_match">Visual Match</option>
+                    <option value="visual_match">Visual Match: Best</option>
+                    <option value="visual_match_newest">Visual Match: Newest</option>
                     <option value="relevance">Relevance</option>
                     <option value="newest">Newest</option>
                     <option value="price_asc">Price: Low to High</option>

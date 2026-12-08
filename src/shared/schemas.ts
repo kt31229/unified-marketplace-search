@@ -174,7 +174,7 @@ export type MarketplaceStatus = z.infer<typeof MarketplaceStatusSchema>;
 export const SavedSearchVisualMatchConfigSchema = z.object({
   enabled: z.boolean().default(false),
   referenceTargetIds: z.array(z.string().min(1)).nullable().default(null),
-  highlightThreshold: z.number().min(0.3).max(0.95).default(0.65),
+  matchThreshold: z.number().min(0.3).max(0.95).default(0.65),
 });
 
 export type SavedSearchVisualMatchConfig = z.infer<typeof SavedSearchVisualMatchConfigSchema>;

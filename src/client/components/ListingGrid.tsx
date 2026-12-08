@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
-import { MARKETPLACE_LABELS, type Listing, type VisualMatch } from '../../shared/index.ts';
+import {
+  MARKETPLACE_LABELS,
+  isVisualMatchAtOrAboveThreshold,
+  type Listing,
+  type VisualMatch,
+} from '../../shared/index.ts';
 
 function formatUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
@@ -33,8 +38,7 @@ function VisualScorePill({
   const [hintOpen, setHintOpen] = useState(false);
 
   const scorePct = Math.round(visualMatch.score * 100);
-  const thresholdPct = Math.round(threshold * 100);
-  const isMatch = scorePct >= thresholdPct;
+  const isMatch = isVisualMatchAtOrAboveThreshold(visualMatch.score, threshold);
 
   const syncFallbackPosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -322,9 +326,15 @@ export function ListingGrid({
           const key = `${listing.marketplace}:${listing.marketplaceListingId}`;
           const isWatchlisted = watchlistedKeys?.has(key) ?? false;
           const isNew = newListingKeys?.has(key) ?? false;
+          const isVisualMatch = listing.visualMatch
+            ? isVisualMatchAtOrAboveThreshold(listing.visualMatch.score, visualThreshold)
+            : false;
 
           return (
-            <article key={key} className="listing-card">
+            <article
+              key={key}
+              className={isVisualMatch ? 'listing-card listing-card-visual-match' : 'listing-card'}
+            >
               <a
                 href={listing.url}
                 target="_blank"

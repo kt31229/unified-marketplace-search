@@ -529,7 +529,7 @@ describe('Visual Matching tab, Reference Target gallery, and Settings configurat
 
     render(<App fetchImpl={fetchMock} initialView="settings" />);
 
-    const thresholdInput = await screen.findByLabelText(/default highlight threshold/i);
+    const thresholdInput = await screen.findByLabelText(/default match threshold/i);
     expect(thresholdInput).toHaveValue(65);
 
     await user.clear(thresholdInput);
@@ -540,18 +540,18 @@ describe('Visual Matching tab, Reference Target gallery, and Settings configurat
       expect(getSettings().settings.defaultVisualMatchThreshold).toBe(0.78);
     });
 
-    // Switch to Search tab and verify the unadjusted Highlight threshold slider reflects 78%
+    // Switch to Search tab and verify the unadjusted Match threshold slider reflects 78%
     await user.click(screen.getByRole('button', { name: /^Search$/i }));
     await user.click(screen.getByRole('button', { name: /^Visual Match$/i }));
     await user.type(screen.getByLabelText('Search keywords'), 'fleece');
     await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
 
-    const searchSlider = await screen.findByLabelText('Highlight threshold');
+    const searchSlider = await screen.findByLabelText('Match threshold');
     expect(searchSlider).toHaveValue('78');
 
     // Return to Settings and verify out-of-range input is clamped to 95% (0.95)
     await user.click(screen.getByRole('button', { name: /^Settings$/i }));
-    const thresholdInput2 = await screen.findByLabelText(/default highlight threshold/i);
+    const thresholdInput2 = await screen.findByLabelText(/default match threshold/i);
     await user.clear(thresholdInput2);
     await user.type(thresholdInput2, '120');
     fireEvent.submit(thresholdInput2.closest('form')!);

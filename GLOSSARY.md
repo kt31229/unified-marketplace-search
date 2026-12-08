@@ -47,3 +47,7 @@ _Avoid_: Sample photo, template photo, query image
 **Visual Match**:
 A local image-similarity result linking a **Listing** to its highest-scoring **Reference Target**, **Reference Image**, and matched photo.
 _Avoid_: Image hit, detection, match score
+
+**Match Threshold**:
+The minimum **Visual Match** score percentage at which a **Listing** is treated as a strong match for highlighting, match counting, and threshold-bucketed sorting.
+_Avoid_: Highlight threshold, cutoff, similarity floor

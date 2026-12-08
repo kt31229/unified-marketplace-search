@@ -572,7 +572,7 @@ describe('Saved Searches Sidebar UI', () => {
         visualMatchConfig: {
           enabled: true,
           referenceTargetIds: ['blue-monkey'],
-          highlightThreshold: 0.78,
+          matchThreshold: 0.78,
         },
         createdAt: '2026-11-22T10:00:00Z',
         lastRunAt: null,
@@ -611,11 +611,11 @@ describe('Saved Searches Sidebar UI', () => {
     const visualToggle = screen.getByRole('button', { name: 'Visual Match' });
     expect(visualToggle).toHaveAttribute('aria-pressed', 'true');
 
-    const thresholdSlider = screen.getByRole('slider', { name: 'Highlight threshold' });
+    const thresholdSlider = screen.getByRole('slider', { name: 'Match threshold' });
     expect(thresholdSlider).toHaveValue('78');
     expect(screen.queryByText(/changes are not saved/i)).not.toBeInTheDocument();
 
-    // 1. Modify highlight threshold -> dirty banner appears, Update Saved Search persists it
+    // 1. Modify match threshold -> dirty banner appears, Update Saved Search persists it
     fireEvent.change(thresholdSlider, { target: { value: '82' } });
     expect(screen.getByText(/changes are not saved/i)).toBeInTheDocument();
 
@@ -630,7 +630,7 @@ describe('Saved Searches Sidebar UI', () => {
       expect(patchCall?.body?.visualMatchConfig).toEqual({
         enabled: true,
         referenceTargetIds: ['blue-monkey'],
-        highlightThreshold: 0.82,
+        matchThreshold: 0.82,
       });
     });
 
@@ -662,7 +662,7 @@ describe('Saved Searches Sidebar UI', () => {
       expect(postCall?.body?.visualMatchConfig).toEqual({
         enabled: true,
         referenceTargetIds: ['blue-monkey', 'pink-hearts'],
-        highlightThreshold: 0.82,
+        matchThreshold: 0.82,
       });
     });
 

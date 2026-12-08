@@ -24,9 +24,16 @@ interface SavedSearchRow {
 }
 
 function mapRowToSavedSearch(row: SavedSearchRow): SavedSearch {
-  const rawVisualConfig = row.visual_match_config_json
-    ? JSON.parse(row.visual_match_config_json)
-    : {};
+  const parsedRaw = row.visual_match_config_json ? JSON.parse(row.visual_match_config_json) : {};
+  const rawVisualConfig =
+    parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)
+      ? {
+          ...parsedRaw,
+          ...(parsedRaw.matchThreshold === undefined && parsedRaw.highlightThreshold !== undefined
+            ? { matchThreshold: parsedRaw.highlightThreshold }
+            : {}),
+        }
+      : {};
   return SavedSearchSchema.parse({
     id: row.id,
     name: row.name,

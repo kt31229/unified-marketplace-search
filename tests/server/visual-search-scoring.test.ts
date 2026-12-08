@@ -43,6 +43,7 @@ function makeListing(overrides: Partial<Listing> & { marketplaceListingId: strin
 describe('VisualMatch schemas and post-fetch sorting', () => {
   it('validates VisualMatchSchema, optional Listing.visualMatch, and SearchRequest.visualMatch while keeping SortOrder decoupled', () => {
     expect(SortOrderSchema.safeParse('visual_match').success).toBe(false);
+    expect(SortOrderSchema.safeParse('visual_match_newest').success).toBe(false);
 
     const parsedMatch = VisualMatchSchema.parse({
       score: 0.84,
@@ -155,6 +156,85 @@ describe('VisualMatch schemas and post-fetch sorting', () => {
       'tie-posh',
       'low',
       'unscored',
+    ]);
+  });
+
+  it('buckets visual_match_newest by rounded Match Threshold, sorts each bucket newest-first, and puts unscored last', () => {
+    const makeScored = (
+      id: string,
+      score: number,
+      listedAt: string | null,
+      adapterRank = 0,
+      marketplace: MarketplaceId = 'ebay',
+    ): Listing =>
+      makeListing({
+        marketplace,
+        marketplaceListingId: id,
+        listedAt,
+        adapterRank,
+        visualMatch: {
+          score,
+          patchScore: score,
+          colorScore: score,
+          targetId: 't1',
+          targetName: 'T1',
+          referenceImageId: 'r1',
+          referenceImageRelativePath: 't1/a.jpg',
+          matchedPhotoUrl: `https://images.example.com/${id}.jpg`,
+          matchedPhotoIndex: 0,
+        },
+      });
+
+    // Threshold = 0.65 (65%): 0.646 rounds to 65% (>= 65%), 0.644 rounds to 64% (< 65%)
+    const matchOlderHighScore = makeScored('match-older-high', 0.92, '2026-12-01T10:00:00Z');
+    const matchNewerBoundary = makeScored('match-newer-boundary', 0.646, '2026-12-05T10:00:00Z');
+    const matchTieTimeLow = makeScored('match-tie-low', 0.7, '2026-12-03T10:00:00Z', 0);
+    const matchTieTimeHigh = makeScored('match-tie-high', 0.85, '2026-12-03T10:00:00Z', 5);
+    const matchNullTime = makeScored('match-null-time', 0.8, null);
+
+    const belowNewer = makeScored('below-newer', 0.644, '2026-12-07T10:00:00Z');
+    const belowOlder = makeScored('below-older', 0.55, '2026-12-02T10:00:00Z');
+    const belowNullTime = makeScored('below-null-time', 0.6, null);
+
+    const unscoredNew = makeListing({
+      marketplaceListingId: 'unscored-new',
+      listedAt: '2026-12-07T12:00:00Z',
+      adapterRank: 0,
+    });
+    const unscoredOlder = makeListing({
+      marketplaceListingId: 'unscored-older',
+      listedAt: '2026-12-01T00:00:00Z',
+      adapterRank: 1,
+    });
+
+    const sorted = sortListingsForDisplay(
+      [
+        belowOlder,
+        unscoredOlder,
+        matchNullTime,
+        belowNullTime,
+        matchOlderHighScore,
+        matchTieTimeLow,
+        belowNewer,
+        unscoredNew,
+        matchNewerBoundary,
+        matchTieTimeHigh,
+      ],
+      'visual_match_newest',
+      { visualMatchThreshold: 0.65 },
+    );
+
+    expect(sorted.map((item) => item.marketplaceListingId)).toEqual([
+      'match-newer-boundary',
+      'match-tie-high',
+      'match-tie-low',
+      'match-older-high',
+      'match-null-time',
+      'below-newer',
+      'below-older',
+      'below-null-time',
+      'unscored-new',
+      'unscored-older',
     ]);
   });
 });

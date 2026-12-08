@@ -298,7 +298,7 @@ describe('Search Visual Match UI & card comparison', () => {
     await user.selectOptions(displaySort, 'visual_match');
     expect(searchRequests).toHaveLength(1);
 
-    // Highlight threshold slider: default 65%, 1 match >= 65%, all 3 Listings remain visible
+    // Match threshold slider: default 65%, 1 match >= 65%, all 3 Listings remain visible
     expect(screen.getByText(/1 match ≥ 65%/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Matches only/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox', { name: /Matches only/i })).not.toBeInTheDocument();
@@ -306,13 +306,16 @@ describe('Search Visual Match UI & card comparison', () => {
     const highPill = screen.getByRole('button', { name: /84%/i });
     const lowPill = screen.getByRole('button', { name: /51%/i });
     expect(highPill).toHaveClass('visual-score-pill-match');
+    expect(highPill.closest('article')).toHaveClass('listing-card-visual-match');
     expect(lowPill).toHaveClass('visual-score-pill-muted');
+    expect(lowPill.closest('article')).not.toHaveClass('listing-card-visual-match');
 
     // Raise threshold to 90% -> 0 matches >= 90%, both pills muted, all 3 cards still visible
-    const slider = screen.getByLabelText(/Highlight threshold/i);
+    const slider = screen.getByLabelText(/Match threshold/i);
     fireEvent.change(slider, { target: { value: '90' } });
     expect(screen.getByText(/0 matches ≥ 90%/i)).toBeInTheDocument();
     expect(highPill).toHaveClass('visual-score-pill-muted');
+    expect(highPill.closest('article')).not.toHaveClass('listing-card-visual-match');
     expect(within(screen.getByTestId('listing-grid')).getAllByRole('article')).toHaveLength(3);
 
     // Hovering score pill reveals popover="hint" tooltip with target name, Photo 2, and Reference Image
@@ -593,7 +596,7 @@ describe('Search Visual Match UI & card comparison', () => {
     });
   });
 
-  it('places Highlight threshold before Display sort and pins Display sort to the right of the toolbar', async () => {
+  it('places Match threshold before Display sort and pins Display sort to the right of the toolbar', async () => {
     const user = userEvent.setup();
     const scored = makeListing({
       marketplace: 'ebay',
@@ -667,7 +670,7 @@ describe('Search Visual Match UI & card comparison', () => {
     await user.type(screen.getByLabelText('Search keywords'), 'fleece');
     await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
 
-    const thresholdSlider = await screen.findByLabelText('Highlight threshold');
+    const thresholdSlider = await screen.findByLabelText('Match threshold');
     const displaySortSelect = screen.getByLabelText('Display sort');
     const displaySortLabel = displaySortSelect.closest('label');
 
@@ -676,5 +679,157 @@ describe('Search Visual Match UI & card comparison', () => {
     ).toBeTruthy();
     expect(displaySortLabel).not.toBeNull();
     expect(displaySortLabel?.className).toContain('ml-auto');
+  });
+
+  it('auto-selects Visual Match: Newest when fetch Sort order is Newest and live re-buckets when Match threshold changes', async () => {
+    const user = userEvent.setup();
+    const matchOlderHigh = makeListing({
+      marketplaceListingId: 'match-older-high',
+      title: 'Match Older High',
+      listedAt: '2026-12-01T10:00:00Z',
+      visualMatch: {
+        score: 0.9,
+        patchScore: 0.92,
+        colorScore: 0.85,
+        targetId: 'polar-bears',
+        targetName: 'Polar Bears Fleece',
+        referenceImageId: 'img-1',
+        referenceImageRelativePath: 'polar-bears/front.jpg',
+        matchedPhotoUrl: 'https://images.example.com/match-older-high.jpg',
+        matchedPhotoIndex: 0,
+      },
+    });
+    const matchNewerMid = makeListing({
+      marketplaceListingId: 'match-newer-mid',
+      title: 'Match Newer Mid',
+      listedAt: '2026-12-06T10:00:00Z',
+      visualMatch: {
+        score: 0.7,
+        patchScore: 0.72,
+        colorScore: 0.65,
+        targetId: 'polar-bears',
+        targetName: 'Polar Bears Fleece',
+        referenceImageId: 'img-1',
+        referenceImageRelativePath: 'polar-bears/front.jpg',
+        matchedPhotoUrl: 'https://images.example.com/match-newer-mid.jpg',
+        matchedPhotoIndex: 0,
+      },
+    });
+    const belowNewest = makeListing({
+      marketplaceListingId: 'below-newest',
+      title: 'Below Newest',
+      listedAt: '2026-12-07T12:00:00Z',
+      visualMatch: {
+        score: 0.5,
+        patchScore: 0.52,
+        colorScore: 0.45,
+        targetId: 'polar-bears',
+        targetName: 'Polar Bears Fleece',
+        referenceImageId: 'img-1',
+        referenceImageRelativePath: 'polar-bears/front.jpg',
+        matchedPhotoUrl: 'https://images.example.com/below-newest.jpg',
+        matchedPhotoIndex: 0,
+      },
+    });
+    const unscored = makeListing({
+      marketplaceListingId: 'unscored-item',
+      title: 'Unscored Item',
+      listedAt: '2026-12-07T15:00:00Z',
+    });
+
+    const { fetchMock } = createBaseFetchMock({
+      onSearchStream: () => [
+        {
+          event: 'run_started',
+          data: {
+            searchRunId: 'run-newest',
+            diagnostics: {},
+            statuses: {
+              ebay: {
+                marketplace: 'ebay',
+                runStatus: 'running',
+                translationStatus: 'exact',
+                notices: [],
+                nativeSearchUrl: 'https://ebay.com',
+                loadedCount: 0,
+                droppedMalformedCount: 0,
+              },
+            },
+          },
+        },
+        {
+          event: 'listings_batch',
+          data: {
+            searchRunId: 'run-newest',
+            marketplace: 'ebay',
+            listings: [belowNewest, unscored, matchOlderHigh, matchNewerMid],
+            hasMore: false,
+          },
+        },
+        {
+          event: 'run_complete',
+          data: {
+            searchRunId: 'run-newest',
+            statuses: {
+              ebay: {
+                marketplace: 'ebay',
+                runStatus: 'success',
+                translationStatus: 'exact',
+                notices: [],
+                nativeSearchUrl: 'https://ebay.com',
+                loadedCount: 4,
+                droppedMalformedCount: 0,
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    render(<App fetchImpl={fetchMock} />);
+    await user.selectOptions(await screen.findByLabelText('Sort order'), 'newest');
+    await user.click(screen.getByRole('button', { name: /^Visual Match$/i }));
+    await user.type(screen.getByLabelText('Search keywords'), 'fleece');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
+
+    const displaySort = (await screen.findByLabelText('Display sort')) as HTMLSelectElement;
+    expect(displaySort.value).toBe('visual_match_newest');
+    expect(screen.getByRole('option', { name: 'Visual Match: Best' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Visual Match: Newest' })).toBeInTheDocument();
+
+    const getOrderedTitles = () =>
+      Array.from(screen.getByTestId('listing-grid').querySelectorAll('article')).map(
+        (card) => card.querySelector('a:not(.listing-thumb-link)')?.textContent ?? '',
+      );
+
+    // At default 65% Match threshold: Match Newer Mid (70%, Dec 6) -> Match Older High (90%, Dec 1) -> Below Newest (50%, Dec 7) -> Unscored
+    expect(getOrderedTitles()).toEqual([
+      'Match Newer Mid',
+      'Match Older High',
+      'Below Newest',
+      'Unscored Item',
+    ]);
+    expect(screen.getByRole('button', { name: '70%' }).closest('article')).toHaveClass(
+      'listing-card-visual-match',
+    );
+    expect(screen.getByRole('button', { name: '50%' }).closest('article')).not.toHaveClass(
+      'listing-card-visual-match',
+    );
+
+    // Raise Match threshold to 80%: Match Newer Mid drops into the < 80% bucket below Match Older High, ahead of Below Newest
+    const slider = screen.getByLabelText('Match threshold');
+    fireEvent.change(slider, { target: { value: '80' } });
+    expect(getOrderedTitles()).toEqual([
+      'Match Older High',
+      'Below Newest',
+      'Match Newer Mid',
+      'Unscored Item',
+    ]);
+    expect(screen.getByRole('button', { name: '70%' }).closest('article')).not.toHaveClass(
+      'listing-card-visual-match',
+    );
+    expect(screen.getByRole('button', { name: '90%' }).closest('article')).toHaveClass(
+      'listing-card-visual-match',
+    );
   });
 });

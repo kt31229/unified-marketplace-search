@@ -66,7 +66,7 @@ function isSavedSearchDirty(
     sortOrder: SortOrder;
     visualMatchEnabled: boolean;
     activeReferenceTargetIds: readonly string[] | null;
-    visualHighlightThreshold: number;
+    visualMatchThreshold: number;
     defaultVisualMatchThreshold: number;
   },
 ): boolean {
@@ -85,7 +85,7 @@ function isSavedSearchDirty(
 
   const savedVisual = saved.visualMatchConfig ?? {
     ...DEFAULT_SAVED_SEARCH_VISUAL_CONFIG,
-    highlightThreshold: draft.defaultVisualMatchThreshold,
+    matchThreshold: draft.defaultVisualMatchThreshold,
   };
   if (savedVisual.enabled !== draft.visualMatchEnabled) {
     return true;
@@ -94,8 +94,7 @@ function isSavedSearchDirty(
     return true;
   }
   if (
-    Math.round(savedVisual.highlightThreshold * 100) !==
-    Math.round(draft.visualHighlightThreshold * 100)
+    Math.round(savedVisual.matchThreshold * 100) !== Math.round(draft.visualMatchThreshold * 100)
   ) {
     return true;
   }
@@ -167,7 +166,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
   const [sortOrder, setSortOrder] = useState<SortOrder>('relevance');
   const [visualMatchEnabled, setVisualMatchEnabled] = useState(false);
   const [activeReferenceTargetIds, setActiveReferenceTargetIds] = useState<string[] | null>(null);
-  const [visualHighlightThreshold, setVisualHighlightThreshold] = useState(0.65);
+  const [visualMatchThreshold, setVisualMatchThreshold] = useState(0.65);
   const [defaultVisualMatchThreshold, setDefaultVisualMatchThreshold] = useState(0.65);
 
   const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
@@ -203,7 +202,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
         if (typeof json.settings.defaultVisualMatchThreshold === 'number') {
           setDefaultVisualMatchThreshold(json.settings.defaultVisualMatchThreshold);
           if (!hasExplicitVisualThresholdRef.current) {
-            setVisualHighlightThreshold(json.settings.defaultVisualMatchThreshold);
+            setVisualMatchThreshold(json.settings.defaultVisualMatchThreshold);
           }
         }
         if (
@@ -367,7 +366,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
         sortOrder,
         visualMatchEnabled,
         activeReferenceTargetIds,
-        visualHighlightThreshold,
+        visualMatchThreshold,
         defaultVisualMatchThreshold,
       }),
     [
@@ -378,7 +377,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
       sortOrder,
       visualMatchEnabled,
       activeReferenceTargetIds,
-      visualHighlightThreshold,
+      visualMatchThreshold,
       defaultVisualMatchThreshold,
     ],
   );
@@ -413,7 +412,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
           visualMatchConfig: {
             enabled: visualMatchEnabled,
             referenceTargetIds: activeReferenceTargetIds,
-            highlightThreshold: visualHighlightThreshold,
+            matchThreshold: visualMatchThreshold,
           },
         }),
       });
@@ -437,7 +436,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
     hasExplicitVisualThresholdRef.current = true;
     const nextVisualConfig = item.visualMatchConfig ?? {
       ...DEFAULT_SAVED_SEARCH_VISUAL_CONFIG,
-      highlightThreshold: defaultVisualMatchThreshold,
+      matchThreshold: defaultVisualMatchThreshold,
     };
 
     setSavedSearchError(null);
@@ -450,7 +449,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
     setActiveReferenceTargetIds(
       nextVisualConfig.referenceTargetIds ? [...nextVisualConfig.referenceTargetIds] : null,
     );
-    setVisualHighlightThreshold(nextVisualConfig.highlightThreshold);
+    setVisualMatchThreshold(nextVisualConfig.matchThreshold);
     setActiveView('search');
 
     void fetchImpl('/api/settings', {
@@ -521,7 +520,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
           visualMatchConfig: {
             enabled: visualMatchEnabled,
             referenceTargetIds: activeReferenceTargetIds,
-            highlightThreshold: visualHighlightThreshold,
+            matchThreshold: visualMatchThreshold,
           },
         }),
       });
@@ -675,10 +674,10 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
             visualMatchEnabled={visualMatchEnabled}
             onVisualMatchEnabledChange={setVisualMatchEnabled}
             activeReferenceTargetIds={activeReferenceTargetIds}
-            visualHighlightThreshold={visualHighlightThreshold}
-            onVisualHighlightThresholdChange={(next) => {
+            visualMatchThreshold={visualMatchThreshold}
+            onVisualMatchThresholdChange={(next) => {
               hasExplicitVisualThresholdRef.current = true;
-              setVisualHighlightThreshold(next);
+              setVisualMatchThreshold(next);
             }}
             defaultVisualMatchThreshold={defaultVisualMatchThreshold}
             pendingRunRequest={pendingRunRequest}
@@ -714,7 +713,7 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
               if (typeof updated.settings.defaultVisualMatchThreshold === 'number') {
                 setDefaultVisualMatchThreshold(updated.settings.defaultVisualMatchThreshold);
                 if (!hasExplicitVisualThresholdRef.current) {
-                  setVisualHighlightThreshold(updated.settings.defaultVisualMatchThreshold);
+                  setVisualMatchThreshold(updated.settings.defaultVisualMatchThreshold);
                 }
               }
             }}
