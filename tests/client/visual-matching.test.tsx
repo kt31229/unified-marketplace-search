@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/client/App.tsx';
@@ -422,5 +422,127 @@ describe('Visual Matching tab, Reference Target gallery, and Settings configurat
     const stopBtn = screen.getByRole('button', { name: /stop sidecar/i });
     await user.click(stopBtn);
     expect(await screen.findByText(/^Idle$/i)).toBeInTheDocument();
+  });
+
+  it('configures, clamps, persists, and propagates defaultVisualMatchThreshold to SearchView', async () => {
+    const user = userEvent.setup();
+    const { fetchMock: baseFetch, getSettings } = createWorkbenchFetchMock('idle');
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/searches/stream') {
+        const encoder = new TextEncoder();
+        const payload = [
+          `event: run_started\ndata: ${JSON.stringify({
+            searchRunId: 'run-thresh',
+            diagnostics: {},
+            statuses: {
+              ebay: {
+                marketplace: 'ebay',
+                runStatus: 'success',
+                translationStatus: 'exact',
+                notices: [],
+                nativeSearchUrl: 'https://ebay.com',
+                loadedCount: 1,
+                droppedMalformedCount: 0,
+              },
+            },
+          })}\n\n`,
+          `event: listings_batch\ndata: ${JSON.stringify({
+            searchRunId: 'run-thresh',
+            marketplace: 'ebay',
+            listings: [
+              {
+                marketplace: 'ebay',
+                marketplaceListingId: 't-1',
+                url: 'https://example.com/item/t-1',
+                title: 'Polar Bear Fleece',
+                price: 25,
+                shippingPrice: 0,
+                shippingType: 'free',
+                listingFormat: 'fixed_price',
+                bidCount: null,
+                buyNowPrice: null,
+                thumbnailUrl: 'https://images.example.com/t-1.jpg',
+                conditionLabel: 'Good',
+                locationLabel: null,
+                listedAt: '2026-12-01T00:00:00Z',
+                adapterRank: 0,
+                visualMatch: {
+                  score: 0.8,
+                  patchScore: 0.82,
+                  colorScore: 0.74,
+                  targetId: 'polar-bears',
+                  targetName: 'polar-bears',
+                  referenceImageId: 'polar-bears/full.png',
+                  referenceImageRelativePath: 'polar-bears/full.png',
+                  matchedPhotoUrl: 'https://images.example.com/t-1.jpg',
+                  matchedPhotoIndex: 0,
+                },
+              },
+            ],
+            hasMore: false,
+          })}\n\n`,
+          `event: run_complete\ndata: ${JSON.stringify({
+            searchRunId: 'run-thresh',
+            statuses: {
+              ebay: {
+                marketplace: 'ebay',
+                runStatus: 'success',
+                translationStatus: 'exact',
+                notices: [],
+                nativeSearchUrl: 'https://ebay.com',
+                loadedCount: 1,
+                droppedMalformedCount: 0,
+              },
+            },
+          })}\n\n`,
+        ].join('');
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(payload));
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return baseFetch(input, init);
+    });
+
+    render(<App fetchImpl={fetchMock} initialView="settings" />);
+
+    const thresholdInput = await screen.findByLabelText(/default highlight threshold/i);
+    expect(thresholdInput).toHaveValue(65);
+
+    await user.clear(thresholdInput);
+    await user.type(thresholdInput, '78');
+    await user.click(screen.getByRole('button', { name: /save visual settings/i }));
+
+    await waitFor(() => {
+      expect(getSettings().settings.defaultVisualMatchThreshold).toBe(0.78);
+    });
+
+    // Switch to Search tab and verify the unadjusted Highlight threshold slider reflects 78%
+    await user.click(screen.getByRole('button', { name: /^Search$/i }));
+    await user.click(screen.getByRole('button', { name: /^Visual Match$/i }));
+    await user.type(screen.getByLabelText('Search keywords'), 'fleece');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
+
+    const searchSlider = await screen.findByLabelText('Highlight threshold');
+    expect(searchSlider).toHaveValue('78');
+
+    // Return to Settings and verify out-of-range input is clamped to 95% (0.95)
+    await user.click(screen.getByRole('button', { name: /^Settings$/i }));
+    const thresholdInput2 = await screen.findByLabelText(/default highlight threshold/i);
+    await user.clear(thresholdInput2);
+    await user.type(thresholdInput2, '120');
+    fireEvent.submit(thresholdInput2.closest('form')!);
+
+    await waitFor(() => {
+      expect(getSettings().settings.defaultVisualMatchThreshold).toBe(0.95);
+    });
+    expect(thresholdInput2).toHaveValue(95);
   });
 });

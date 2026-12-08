@@ -707,7 +707,19 @@ export function App({ fetchImpl = fetch, initialView = 'search' }: AppProps) {
           />
         )}
 
-        {activeView === 'settings' && <SettingsView fetchImpl={fetchImpl} />}
+        {activeView === 'settings' && (
+          <SettingsView
+            fetchImpl={fetchImpl}
+            onSettingsUpdated={(updated) => {
+              if (typeof updated.settings.defaultVisualMatchThreshold === 'number') {
+                setDefaultVisualMatchThreshold(updated.settings.defaultVisualMatchThreshold);
+                if (!hasExplicitVisualThresholdRef.current) {
+                  setVisualHighlightThreshold(updated.settings.defaultVisualMatchThreshold);
+                }
+              }
+            }}
+          />
+        )}
       </main>
 
       <BackToTopTab />

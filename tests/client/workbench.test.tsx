@@ -434,4 +434,36 @@ describe('Workbench Sidebar and Settings UI', () => {
     });
     expect(zipInput).toHaveValue('90210');
   });
+
+  it('places all Settings save buttons in bottom-right footer containers of their respective panels', async () => {
+    const { fetchMock } = createFetchMock(createMockSettingsResponse());
+    render(<App fetchImpl={fetchMock} initialView="settings" />);
+
+    const saveButtonNames = [
+      /Save eBay credentials/i,
+      /Save defaults/i,
+      /Save hubs/i,
+      /Save retry settings/i,
+      /Save visual settings/i,
+    ];
+
+    for (const pattern of saveButtonNames) {
+      const btn = await screen.findByRole('button', { name: pattern });
+      const footer = btn.parentElement;
+      const section = btn.closest('section');
+
+      expect(footer).not.toBeNull();
+      expect(section).not.toBeNull();
+      expect(footer?.className).toContain('justify-end');
+      // Save button is the rightmost button in its footer
+      const buttonsInFooter = Array.from(footer?.querySelectorAll('button') ?? []);
+      expect(buttonsInFooter.at(-1)).toBe(btn);
+      // Footer is at the bottom of its section (either last child of section or last child of the form at the bottom of section)
+      const isLastInSection =
+        section?.lastElementChild === footer ||
+        (section?.lastElementChild?.tagName === 'FORM' &&
+          section.lastElementChild.lastElementChild === footer);
+      expect(isLastInSection).toBe(true);
+    }
+  });
 });

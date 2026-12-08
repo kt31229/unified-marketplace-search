@@ -113,7 +113,6 @@ export function SearchView({
   const [pendingBuffer, setPendingBuffer] = useState<Listing[]>([]);
   const [newListingKeys, setNewListingKeys] = useState<Set<string>>(() => new Set());
   const [hasMoreByMp, setHasMoreByMp] = useState<Partial<Record<MarketplaceId, boolean>>>({});
-  const [includeKnownShippingInPriceSort, setIncludeKnownShippingInPriceSort] = useState(false);
   const [visibleMarketplaces, setVisibleMarketplaces] = useState<Record<MarketplaceId, boolean>>({
     ebay: true,
     poshmark: true,
@@ -697,12 +696,9 @@ export function SearchView({
           sortListingsForDisplay(
             page.filter((item) => visibleMarketplaces[item.marketplace]),
             activeSortMode,
-            { includeKnownShippingInPriceSort },
           ),
         )
-      : sortListingsForDisplay(visibleListings, activeSortMode, {
-          includeKnownShippingInPriceSort,
-        });
+      : sortListingsForDisplay(visibleListings, activeSortMode);
   const highlightedVisualMatchCount = visibleListings.filter(
     (item) => item.visualMatch && Math.round(item.visualMatch.score * 100) >= visualThresholdPct,
   ).length;
@@ -929,33 +925,8 @@ export function SearchView({
               })}
             </div>
 
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeKnownShippingInPriceSort}
-                onChange={(e) => setIncludeKnownShippingInPriceSort(e.target.checked)}
-              />
-              <span>Include known shipping in price sort</span>
-            </label>
-
             {showVisualControls && (
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                  <span>Display sort</span>
-                  <select
-                    aria-label="Display sort"
-                    value={clientSortMode}
-                    onChange={(e) => setClientSortMode(e.target.value as ClientSortMode)}
-                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
-                  >
-                    <option value="visual_match">Visual Match</option>
-                    <option value="relevance">Relevance</option>
-                    <option value="newest">Newest</option>
-                    <option value="price_asc">Price: Low to High</option>
-                    <option value="price_desc">Price: High to Low</option>
-                  </select>
-                </label>
-
+              <div className="flex flex-1 flex-wrap items-center gap-3">
                 <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
                   <span>Highlight threshold</span>
                   <input
@@ -978,6 +949,22 @@ export function SearchView({
                   {highlightedVisualMatchCount}{' '}
                   {highlightedVisualMatchCount === 1 ? 'match' : 'matches'} ≥ {visualThresholdPct}%
                 </span>
+
+                <label className="ml-auto flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <span>Display sort</span>
+                  <select
+                    aria-label="Display sort"
+                    value={clientSortMode}
+                    onChange={(e) => setClientSortMode(e.target.value as ClientSortMode)}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                  >
+                    <option value="visual_match">Visual Match</option>
+                    <option value="relevance">Relevance</option>
+                    <option value="newest">Newest</option>
+                    <option value="price_asc">Price: Low to High</option>
+                    <option value="price_desc">Price: High to Low</option>
+                  </select>
+                </label>
               </div>
             )}
           </div>

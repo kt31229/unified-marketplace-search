@@ -592,4 +592,89 @@ describe('Search Visual Match UI & card comparison', () => {
       expect(popover).not.toBeVisible();
     });
   });
+
+  it('places Highlight threshold before Display sort and pins Display sort to the right of the toolbar', async () => {
+    const user = userEvent.setup();
+    const scored = makeListing({
+      marketplace: 'ebay',
+      marketplaceListingId: 'pin-1',
+      title: 'Polar Bear Fleece',
+      price: 30,
+      visualMatch: {
+        score: 0.85,
+        patchScore: 0.88,
+        colorScore: 0.78,
+        targetId: 'polar-bears',
+        targetName: 'Polar Bears Fleece',
+        referenceImageId: 'ref-1',
+        referenceImageRelativePath: 'polar-bears/swatch.png',
+        matchedPhotoUrl: 'https://images.example.com/pin-1.jpg',
+        matchedPhotoIndex: 0,
+      },
+    });
+
+    const { fetchMock } = createBaseFetchMock({
+      onSearchStream: () => [
+        {
+          event: 'run_started',
+          data: {
+            searchRunId: 'run-pin',
+            diagnostics: {},
+            statuses: {
+              ebay: {
+                marketplace: 'ebay',
+                runStatus: 'running',
+                translationStatus: 'exact',
+                notices: [],
+                nativeSearchUrl: 'https://ebay.com',
+                loadedCount: 0,
+                droppedMalformedCount: 0,
+              },
+            },
+          },
+        },
+        {
+          event: 'listings_batch',
+          data: {
+            searchRunId: 'run-pin',
+            marketplace: 'ebay',
+            listings: [scored],
+            hasMore: false,
+          },
+        },
+        {
+          event: 'run_complete',
+          data: {
+            searchRunId: 'run-pin',
+            statuses: {
+              ebay: {
+                marketplace: 'ebay',
+                runStatus: 'success',
+                translationStatus: 'exact',
+                notices: [],
+                nativeSearchUrl: 'https://ebay.com',
+                loadedCount: 1,
+                droppedMalformedCount: 0,
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    render(<App fetchImpl={fetchMock} />);
+    await user.click(await screen.findByRole('button', { name: /^Visual Match$/i }));
+    await user.type(screen.getByLabelText('Search keywords'), 'fleece');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
+
+    const thresholdSlider = await screen.findByLabelText('Highlight threshold');
+    const displaySortSelect = screen.getByLabelText('Display sort');
+    const displaySortLabel = displaySortSelect.closest('label');
+
+    expect(
+      thresholdSlider.compareDocumentPosition(displaySortSelect) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(displaySortLabel).not.toBeNull();
+    expect(displaySortLabel?.className).toContain('ml-auto');
+  });
 });
