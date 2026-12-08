@@ -16,6 +16,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function createSseResponse(events: Array<{ event: string; data: unknown }>): Response {
+  const encoder = new TextEncoder();
+  const payload = events
+    .map((evt) => `event: ${evt.event}\ndata: ${JSON.stringify(evt.data)}\n\n`)
+    .join('');
+
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(payload));
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  );
+}
+
 function createMockSettingsResponse(): SettingsResponse {
   return {
     settings: createDefaultAppSettings(),
@@ -431,82 +448,81 @@ describe('Visual Matching tab, Reference Target gallery, and Settings configurat
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/searches/stream') {
-        const encoder = new TextEncoder();
-        const payload = [
-          `event: run_started\ndata: ${JSON.stringify({
-            searchRunId: 'run-thresh',
-            diagnostics: {},
-            statuses: {
-              ebay: {
-                marketplace: 'ebay',
-                runStatus: 'success',
-                translationStatus: 'exact',
-                notices: [],
-                nativeSearchUrl: 'https://ebay.com',
-                loadedCount: 1,
-                droppedMalformedCount: 0,
-              },
-            },
-          })}\n\n`,
-          `event: listings_batch\ndata: ${JSON.stringify({
-            searchRunId: 'run-thresh',
-            marketplace: 'ebay',
-            listings: [
-              {
-                marketplace: 'ebay',
-                marketplaceListingId: 't-1',
-                url: 'https://example.com/item/t-1',
-                title: 'Polar Bear Fleece',
-                price: 25,
-                shippingPrice: 0,
-                shippingType: 'free',
-                listingFormat: 'fixed_price',
-                bidCount: null,
-                buyNowPrice: null,
-                thumbnailUrl: 'https://images.example.com/t-1.jpg',
-                conditionLabel: 'Good',
-                locationLabel: null,
-                listedAt: '2026-12-01T00:00:00Z',
-                adapterRank: 0,
-                visualMatch: {
-                  score: 0.8,
-                  patchScore: 0.82,
-                  colorScore: 0.74,
-                  targetId: 'polar-bears',
-                  targetName: 'polar-bears',
-                  referenceImageId: 'polar-bears/full.png',
-                  referenceImageRelativePath: 'polar-bears/full.png',
-                  matchedPhotoUrl: 'https://images.example.com/t-1.jpg',
-                  matchedPhotoIndex: 0,
+        return createSseResponse([
+          {
+            event: 'run_started',
+            data: {
+              searchRunId: 'run-thresh',
+              diagnostics: {},
+              statuses: {
+                ebay: {
+                  marketplace: 'ebay',
+                  runStatus: 'success',
+                  translationStatus: 'exact',
+                  notices: [],
+                  nativeSearchUrl: 'https://ebay.com',
+                  loadedCount: 1,
+                  droppedMalformedCount: 0,
                 },
               },
-            ],
-            hasMore: false,
-          })}\n\n`,
-          `event: run_complete\ndata: ${JSON.stringify({
-            searchRunId: 'run-thresh',
-            statuses: {
-              ebay: {
-                marketplace: 'ebay',
-                runStatus: 'success',
-                translationStatus: 'exact',
-                notices: [],
-                nativeSearchUrl: 'https://ebay.com',
-                loadedCount: 1,
-                droppedMalformedCount: 0,
+            },
+          },
+          {
+            event: 'listings_batch',
+            data: {
+              searchRunId: 'run-thresh',
+              marketplace: 'ebay',
+              listings: [
+                {
+                  marketplace: 'ebay',
+                  marketplaceListingId: 't-1',
+                  url: 'https://example.com/item/t-1',
+                  title: 'Polar Bear Fleece',
+                  price: 25,
+                  shippingPrice: 0,
+                  shippingType: 'free',
+                  listingFormat: 'fixed_price',
+                  bidCount: null,
+                  buyNowPrice: null,
+                  thumbnailUrl: 'https://images.example.com/t-1.jpg',
+                  conditionLabel: 'Good',
+                  locationLabel: null,
+                  listedAt: '2026-12-01T00:00:00Z',
+                  adapterRank: 0,
+                  visualMatch: {
+                    score: 0.8,
+                    patchScore: 0.82,
+                    colorScore: 0.74,
+                    targetId: 'polar-bears',
+                    targetName: 'polar-bears',
+                    referenceImageId: 'polar-bears/full.png',
+                    referenceImageRelativePath: 'polar-bears/full.png',
+                    matchedPhotoUrl: 'https://images.example.com/t-1.jpg',
+                    matchedPhotoIndex: 0,
+                  },
+                },
+              ],
+              hasMore: false,
+            },
+          },
+          {
+            event: 'run_complete',
+            data: {
+              searchRunId: 'run-thresh',
+              statuses: {
+                ebay: {
+                  marketplace: 'ebay',
+                  runStatus: 'success',
+                  translationStatus: 'exact',
+                  notices: [],
+                  nativeSearchUrl: 'https://ebay.com',
+                  loadedCount: 1,
+                  droppedMalformedCount: 0,
+                },
               },
             },
-          })}\n\n`,
-        ].join('');
-        return new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(encoder.encode(payload));
-              controller.close();
-            },
-          }),
-          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-        );
+          },
+        ]);
       }
       return baseFetch(input, init);
     });

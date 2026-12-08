@@ -22,6 +22,20 @@ import { formatVisionSidecarStatusLabel, getVisionSidecarBadgeClass } from './vi
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
+const MIN_VISUAL_THRESHOLD_PCT = 30;
+const MAX_VISUAL_THRESHOLD_PCT = 95;
+const DEFAULT_VISUAL_THRESHOLD_PCT = 65;
+
+function clampVisualThresholdPct(pct: number): number {
+  return Math.min(
+    MAX_VISUAL_THRESHOLD_PCT,
+    Math.max(
+      MIN_VISUAL_THRESHOLD_PCT,
+      Number.isFinite(pct) ? Math.round(pct) : DEFAULT_VISUAL_THRESHOLD_PCT,
+    ),
+  );
+}
+
 export interface SettingsViewProps {
   fetchImpl: FetchLike;
   onSettingsUpdated?: (updated: SettingsResponse) => void;
@@ -61,7 +75,9 @@ export function SettingsView({ fetchImpl, onSettingsUpdated }: SettingsViewProps
   // Visual Recognition state
   const [referenceImagesDir, setReferenceImagesDir] = useState('');
   const [visualIdleTimeoutInput, setVisualIdleTimeoutInput] = useState('15');
-  const [defaultVisualThresholdPctInput, setDefaultVisualThresholdPctInput] = useState('65');
+  const [defaultVisualThresholdPctInput, setDefaultVisualThresholdPctInput] = useState(() =>
+    String(DEFAULT_VISUAL_THRESHOLD_PCT),
+  );
   const [sidecarStatus, setSidecarStatus] = useState<VisionSidecarStatus | null>(null);
   const [sidecarBusy, setSidecarBusy] = useState<'start' | 'stop' | 'rebuild' | null>(null);
 
@@ -85,9 +101,8 @@ export function SettingsView({ fetchImpl, onSettingsUpdated }: SettingsViewProps
     setVisualIdleTimeoutInput(String(res.settings.visualSidecarIdleTimeoutMinutes ?? 15));
     setDefaultVisualThresholdPctInput(
       String(
-        Math.min(
-          95,
-          Math.max(30, Math.round((res.settings.defaultVisualMatchThreshold ?? 0.65) * 100)),
+        clampVisualThresholdPct(
+          (res.settings.defaultVisualMatchThreshold ?? DEFAULT_VISUAL_THRESHOLD_PCT / 100) * 100,
         ),
       ),
     );
@@ -149,7 +164,9 @@ export function SettingsView({ fetchImpl, onSettingsUpdated }: SettingsViewProps
         setErrorMessage(errJson.error ?? fallbackError);
         return null;
       }
-      return (await res.json()) as SettingsResponse;
+      const updated = (await res.json()) as SettingsResponse;
+      onSettingsUpdated?.(updated);
+      return updated;
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : fallbackError);
       return null;
@@ -949,10 +966,7 @@ export function SettingsView({ fetchImpl, onSettingsUpdated }: SettingsViewProps
               Math.min(240, Number.isFinite(parsedTimeout) ? parsedTimeout : 15),
             );
             const parsedThresholdPct = Number.parseInt(defaultVisualThresholdPctInput, 10);
-            const clampedThresholdPct = Math.max(
-              30,
-              Math.min(95, Number.isFinite(parsedThresholdPct) ? parsedThresholdPct : 65),
-            );
+            const clampedThresholdPct = clampVisualThresholdPct(parsedThresholdPct);
             setVisualIdleTimeoutInput(String(clampedTimeout));
             setDefaultVisualThresholdPctInput(String(clampedThresholdPct));
             void putSettings(
@@ -967,7 +981,6 @@ export function SettingsView({ fetchImpl, onSettingsUpdated }: SettingsViewProps
             ).then((res) => {
               if (res) {
                 syncFromResponse(res);
-                onSettingsUpdated?.(res);
                 setStatusMessage('Visual recognition settings saved.');
               }
             });
@@ -1018,14 +1031,17 @@ export function SettingsView({ fetchImpl, onSettingsUpdated }: SettingsViewProps
               <input
                 id="default-visual-threshold"
                 type="number"
-                min={30}
-                max={95}
+                min={MIN_VISUAL_THRESHOLD_PCT}
+                max={MAX_VISUAL_THRESHOLD_PCT}
                 step={1}
                 value={defaultVisualThresholdPctInput}
                 onChange={(e) => setDefaultVisualThresholdPctInput(e.target.value)}
                 className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 tabular"
               />
-              <span className="text-[11px] text-slate-500">Default: 65% (30–95).</span>
+              <span className="text-[11px] text-slate-500">
+                Default: {DEFAULT_VISUAL_THRESHOLD_PCT}% ({MIN_VISUAL_THRESHOLD_PCT}–
+                {MAX_VISUAL_THRESHOLD_PCT}).
+              </span>
             </div>
           </div>
 
