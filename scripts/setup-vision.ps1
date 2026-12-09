@@ -131,10 +131,13 @@ if ($LASTEXITCODE -ne 0) {
   throw "Model pre-download failed with exit code $LASTEXITCODE"
 }
 
-# 5. CUDA self-check
-Write-Host '==> Running CUDA self-check...'
+# 5. CUDA & model forward-pass self-check
+Write-Host '==> Running CUDA & model forward-pass self-check...'
 $cudaCheckScript = @'
+import os
 import torch
+from PIL import Image
+from vision_sidecar.models import RealModelLoader
 
 if not torch.cuda.is_available():
     raise SystemExit("CUDA is NOT available in the provisioned PyTorch environment.")
@@ -143,6 +146,12 @@ name = torch.cuda.get_device_name(0)
 x = torch.randn((64, 64), device="cuda")
 y = (x @ x.T).sum().item()
 print(f"CUDA OK: {name} (torch {torch.__version__}, cuda {torch.version.cuda}, check={y:.2f})")
+
+loader = RealModelLoader(hf_cache_dir=os.environ["UMS_HF_CACHE_DIR"])
+sample = Image.new("RGB", (64, 64), (100, 140, 220))
+mask = loader.predict_foreground_mask(sample)
+patches = loader.extract_patch_embeddings(sample, mask)
+print(f"Model forward-pass OK: mask={mask.shape}, patches={patches.shape}")
 '@
 
 $cudaCheckScript | & $venvPython -

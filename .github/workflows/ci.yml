@@ -27,5 +27,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install fastapi uvicorn pillow numpy pydantic pytest httpx
+      - run: pip install fastapi uvicorn pillow numpy pydantic pytest httpx ruff
+      - run: ruff check vision_sidecar
       - run: pytest vision_sidecar/tests/

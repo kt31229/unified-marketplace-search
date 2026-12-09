@@ -343,7 +343,8 @@ describe('VisionSidecarManager & loopback IPC lifecycle', () => {
       forceRebuild: false,
     });
     expect(failedIndex.ok).toBe(false);
-    expect(failedIndex.status.errorMessage).toContain('500');
+    expect(failedIndex.status.errorMessage).toContain('Vision sidecar HTTP 500: Index failed');
+    expect(failedIndex.status.errorMessage).not.toContain('{"detail"');
 
     // Simulate /health hang (timeout)
     stub.setHealthMode('hang');

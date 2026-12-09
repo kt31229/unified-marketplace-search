@@ -8,13 +8,16 @@ import base64
 import io
 import os
 import signal
+import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from PIL import Image
 from pydantic import BaseModel
 
@@ -119,6 +122,14 @@ def create_app(
     app = FastAPI(title="Unified Marketplace Search Vision Sidecar", version="0.1.0")
     app.state.server = None
 
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"{type(exc).__name__}: {exc}"},
+        )
+
     @app.get("/health")
     def health() -> dict[str, object]:
         status_info = loader.get_status()
@@ -183,7 +194,7 @@ def create_app(
         store.reference_dir = str(ref_dir.resolve())
         store.save()
         targets = _build_targets_summary(list(store.entries.values()))
-        elapsed_ms = int(round((time.perf_counter() - start) * 1000))
+        elapsed_ms = round((time.perf_counter() - start) * 1000)
         return {
             "targets": targets,
             "totalImages": len(store.entries),

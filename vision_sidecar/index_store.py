@@ -95,7 +95,7 @@ class IndexedReferenceImage:
 
 
 class ReferenceIndexStore:
-    """Manages loading, incremental reconciliation, and atomic persistence of the Reference Index."""
+    """Loads, incrementally reconciles, and persists the Reference Index."""
 
     def __init__(self, index_file: Path) -> None:
         self.index_file = index_file

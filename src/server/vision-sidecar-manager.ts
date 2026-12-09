@@ -138,6 +138,22 @@ function combineSignals(
   };
 }
 
+function extractErrorDetail(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return '';
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as { detail?: unknown };
+    if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+      return parsed.detail.trim();
+    }
+  } catch {
+    // Not JSON; fall back to raw response text.
+  }
+  return trimmed;
+}
+
 async function fetchLoopbackJson<T>(
   fetchImpl: FetchLike,
   url: string,
@@ -151,6 +167,7 @@ async function fetchLoopbackJson<T>(
     const res = await fetchImpl(url, { ...init, signal });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
+      const detail = extractErrorDetail(text);
       let stderrSuffix = '';
       if (res.status >= 500 && getStderrTail) {
         const tail = getStderrTail().trim();
@@ -167,7 +184,7 @@ async function fetchLoopbackJson<T>(
         }
       }
       throw new Error(
-        `Vision sidecar HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ''}${stderrSuffix}`,
+        `Vision sidecar HTTP ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}${stderrSuffix}`,
       );
     }
     return (await res.json()) as T;

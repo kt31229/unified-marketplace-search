@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
-
 from vision_sidecar.app import create_app
 from vision_sidecar.models import PIPELINE_VERSION
 
@@ -43,8 +42,8 @@ class StubModelLoader:
         self.mask_calls += 1
         arr = np.asarray(image.convert("RGB"), dtype=np.float32)
         h, w, _ = arr.shape
-        # Heuristic in stub: if border pixels have high variance (textured edge), treat as full-frame swatch;
-        # otherwise return a center-cropped garment mask (50% area).
+        # Heuristic in stub: if border pixels have high variance (textured edge),
+        # treat as full-frame swatch; otherwise return a center-cropped garment mask (50% area).
         top_std = float(np.std(arr[0, :, :]))
         if top_std > 15.0:
             return np.ones((h, w), dtype=np.float32)
@@ -55,7 +54,7 @@ class StubModelLoader:
     def extract_patch_embeddings(
         self, image: Image.Image, mask: np.ndarray | None = None
     ) -> np.ndarray:
-        """Encode image RGB mean/quadrant color signature into deterministic L2-normalized patches."""
+        """Encode image RGB mean/quadrant signature into L2-normalized patches."""
         self.embed_calls += 1
         arr = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
         if mask is not None and np.any(mask >= 0.5):
@@ -83,7 +82,9 @@ class StubModelLoader:
         return np.stack(patches, axis=0)
 
 
-def make_solid_png(path: Path, color: tuple[int, int, int], size: tuple[int, int] = (32, 32)) -> None:
+def make_solid_png(
+    path: Path, color: tuple[int, int, int], size: tuple[int, int] = (32, 32)
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     img = Image.new("RGB", size, color)
     img.save(path, format="PNG")
@@ -252,7 +253,8 @@ def test_score_max_aggregation_color_weighting_and_precomputed_embeddings(tmp_pa
     client = TestClient(app)
     assert client.post("/index", json={"referenceDir": str(ref_dir)}).status_code == 200
 
-    # Listing 1 has two photos: photo 0 is green (poor match), photo 1 is blue (exact match to blue-bear)
+    # Listing 1 has two photos: photo 0 is green (poor match),
+    # photo 1 is blue (exact match to blue-bear)
     img_green = Image.new("RGB", (32, 32), (255, 255, 255))
     arr_g = np.asarray(img_green, dtype=np.uint8).copy()
     arr_g[8:24, 8:24] = (30, 200, 50)
@@ -365,7 +367,6 @@ def test_index_invalidates_on_pipeline_version_change(tmp_path: Path) -> None:
 
 def test_cli_rejects_non_loopback_host() -> None:
     import pytest
-
     from vision_sidecar.app import main
 
     with pytest.raises(SystemExit):
@@ -433,6 +434,7 @@ def test_real_model_loader_casts_inputs_to_model_parameter_dtype(monkeypatch) ->
     import contextlib
     import sys
     import types
+
     from vision_sidecar.models import RealModelLoader
 
     class FakeTensor:
@@ -441,27 +443,26 @@ def test_real_model_loader_casts_inputs_to_model_parameter_dtype(monkeypatch) ->
             self.dtype = dtype
             self.device = "cpu"
 
-        def unsqueeze(self, _dim: int) -> "FakeTensor":
+        def unsqueeze(self, _dim: int) -> FakeTensor:
             return FakeTensor(self.arr[None, ...], self.dtype)
 
-        def to(self, *args, **kwargs) -> "FakeTensor":
-            device = kwargs.get("device", args[0] if args else self.device)
+        def to(self, *args, **kwargs) -> FakeTensor:
             dtype = kwargs.get("dtype", self.dtype)
             return FakeTensor(self.arr, dtype=dtype if dtype is not None else self.dtype)
 
-        def half(self) -> "FakeTensor":
+        def half(self) -> FakeTensor:
             return FakeTensor(self.arr, dtype="float16")
 
-        def float(self) -> "FakeTensor":
+        def float(self) -> FakeTensor:
             return FakeTensor(self.arr.astype(np.float32), dtype="float32")
 
-        def sigmoid(self) -> "FakeTensor":
+        def sigmoid(self) -> FakeTensor:
             return self
 
-        def cpu(self) -> "FakeTensor":
+        def cpu(self) -> FakeTensor:
             return self
 
-        def squeeze(self) -> "FakeTensor":
+        def squeeze(self) -> FakeTensor:
             return FakeTensor(np.squeeze(self.arr), dtype=self.dtype)
 
         def numpy(self) -> np.ndarray:
@@ -478,7 +479,9 @@ def test_real_model_loader_casts_inputs_to_model_parameter_dtype(monkeypatch) ->
     fake_torch.float32 = "float32"  # type: ignore[attr-defined]
 
     fake_transforms = types.ModuleType("torchvision.transforms")
-    fake_transforms.Compose = lambda fns: (lambda _img: FakeTensor(np.ones((3, 16, 16), dtype=np.float32), "float32"))  # type: ignore[attr-defined]
+    fake_transforms.Compose = lambda _fns: (  # type: ignore[attr-defined]
+        lambda _img: FakeTensor(np.ones((3, 16, 16), dtype=np.float32), "float32")
+    )
     fake_transforms.Resize = lambda size: None  # type: ignore[attr-defined]
     fake_transforms.ToTensor = lambda: None  # type: ignore[attr-defined]
     fake_transforms.Normalize = lambda m, s: None  # type: ignore[attr-defined]
@@ -532,3 +535,21 @@ def test_real_model_loader_casts_inputs_to_model_parameter_dtype(monkeypatch) ->
     assert mask.shape == (16, 16)
     emb = loader.extract_patch_embeddings(img, mask)
     assert emb.shape == (4, 8)
+
+
+def test_unhandled_exception_returns_json_detail_on_500(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    ref_dir = tmp_path / "refs"
+    make_garment_on_white_png(ref_dir / "Target" / "img.png", (30, 120, 220))
+
+    class FailingModelLoader(StubModelLoader):
+        def predict_foreground_mask(self, image: Image.Image) -> np.ndarray:
+            raise RuntimeError("simulated CUDA dtype mismatch")
+
+    client = TestClient(
+        create_app(model_loader=FailingModelLoader(), data_dir=data_dir),
+        raise_server_exceptions=False,
+    )
+    res = client.post("/index", json={"referenceDir": str(ref_dir)})
+    assert res.status_code == 500
+    assert res.json() == {"detail": "RuntimeError: simulated CUDA dtype mismatch"}
