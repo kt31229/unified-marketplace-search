@@ -820,4 +820,47 @@ describe('POST /api/searches/:runId/rescore', () => {
     expect(abortedCalls).toBe(1);
     expect(abortedRes.listings.every((l) => l.visualMatch === undefined)).toBe(true);
   });
+
+  it('chunks 25+ Listings under the default VisualScorer batch photo limit (<= 12 photos per call)', async () => {
+    const referenceImagesDir = createTempReferenceDir();
+    const readyStatus = {
+      status: 'ready' as const,
+      gpuName: 'RTX 5070 Ti',
+      cudaAvailable: true,
+      modelsLoaded: true,
+      idleTimeoutMinutes: 15,
+      indexImageCount: 1,
+      indexTargetCount: 1,
+      pipelineVersion: '1.0',
+      errorMessage: null,
+    };
+
+    const chunkPhotoCounts: number[] = [];
+    const defaultScorer = new VisualScorer({
+      visionSidecarManager: {
+        isInstalled: () => true,
+        getStatus: async () => readyStatus,
+        scoreBatch: async (req) => {
+          chunkPhotoCounts.push(req.listings.reduce((sum, entry) => sum + entry.photos.length, 0));
+          return { ok: true, status: readyStatus, response: { results: {} } };
+        },
+      },
+      getSettings: () => ({
+        ...createDefaultAppSettings(),
+        referenceImagesDir,
+      }),
+      photoFetch: async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+    });
+
+    const listings = Array.from({ length: 25 }, (_, i) =>
+      makeListing({ marketplaceListingId: `default-chunk-${i}` }),
+    );
+    await defaultScorer.scoreBatch({ listings });
+
+    expect(chunkPhotoCounts.length).toBeGreaterThan(1);
+    expect(chunkPhotoCounts.reduce((sum, count) => sum + count, 0)).toBe(25);
+    for (const count of chunkPhotoCounts) {
+      expect(count).toBeLessThanOrEqual(12);
+    }
+  });
 });

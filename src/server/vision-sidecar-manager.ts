@@ -645,6 +645,7 @@ export class VisionSidecarManager {
     fallbackErrorMessage: string,
     signal: AbortSignal | undefined,
     run: (handle: VisionSidecarProcessHandle) => Promise<T>,
+    errorContext?: string,
   ): Promise<
     | { ok: true; status: VisionSidecarStatus; value: T }
     | { ok: false; status: VisionSidecarStatus; value: null }
@@ -681,6 +682,11 @@ export class VisionSidecarManager {
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : fallbackErrorMessage;
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        if (!isAbort) {
+          const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+          console.error(`[vision-sidecar] ${errorContext ?? fallbackErrorMessage}: ${detail}`);
+        }
         this.lastError = message;
         return {
           ok: false,
@@ -727,8 +733,12 @@ export class VisionSidecarManager {
     req: VisionSidecarScoreRequest,
     signal?: AbortSignal,
   ): Promise<VisionSidecarScoreOperationResult> {
-    const op = await this.withSidecarOperation('Vision sidecar scoring failed', signal, (handle) =>
-      handle.scoreBatch(req, signal),
+    const photoCount = req.listings.reduce((sum, entry) => sum + entry.photos.length, 0);
+    const op = await this.withSidecarOperation(
+      'Vision sidecar scoring failed',
+      signal,
+      (handle) => handle.scoreBatch(req, signal),
+      `scoreBatch failed (listings=${req.listings.length}, photos=${photoCount})`,
     );
     return {
       ok: op.ok,
