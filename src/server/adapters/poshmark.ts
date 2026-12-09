@@ -1,22 +1,16 @@
 import { z } from 'zod';
 import {
-  ListingSchema,
   type ConditionTier,
   type Listing,
+  ListingSchema,
   type MarketplaceId,
-  type SortOrder,
   type ShippingType,
+  type SortOrder,
   type TranslationStatus,
   type UnifiedFilter,
 } from '../../shared/index.ts';
 import type { BrowserPageHandle, BrowserSessionManager } from '../browser-session-manager.ts';
 import { applyPostFilters } from './post-filter.ts';
-import {
-  collectPhotoUrls,
-  createTimeoutRace,
-  formatErrorWithUpstreamDetail,
-  isTimeoutError,
-} from './utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -26,6 +20,12 @@ import type {
   ClockFn,
   MarketplaceAdapter,
 } from './types.ts';
+import {
+  collectPhotoUrls,
+  createTimeoutRace,
+  formatErrorWithUpstreamDetail,
+  isTimeoutError,
+} from './utils.ts';
 
 export const POSHMARK_PAGE_COUNT = 48;
 export const POSHMARK_TIMEOUT_MS = 20_000;

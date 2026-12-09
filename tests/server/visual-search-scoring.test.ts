@@ -2,22 +2,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, type AppInstance } from '../../src/server/app.ts';
 import type { MarketplaceAdapter } from '../../src/server/adapters/types.ts';
+import { type AppInstance, createApp } from '../../src/server/app.ts';
 import type {
   VisionSidecarProcessHandle,
   VisionSidecarScoreRequest,
   VisionSidecarTransport,
 } from '../../src/server/vision-sidecar-manager.ts';
 import {
+  createDefaultUnifiedFilter,
+  type Listing,
   ListingSchema,
+  type MarketplaceId,
   SearchRequestSchema,
   SortOrderSchema,
-  VisualMatchSchema,
-  createDefaultUnifiedFilter,
   sortListingsForDisplay,
-  type Listing,
-  type MarketplaceId,
+  VisualMatchSchema,
 } from '../../src/shared/index.ts';
 
 function makeListing(overrides: Partial<Listing> & { marketplaceListingId: string }): Listing {

@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react';
 import {
   MARKETPLACE_IDS,
   MARKETPLACE_LABELS,
-  sortWatchlistEntries,
   type MarketplaceId,
+  sortWatchlistEntries,
   type WatchlistEntry,
   type WatchlistSortOrder,
 } from '../../shared/index.ts';

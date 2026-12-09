@@ -5,22 +5,22 @@ import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import {
   BROWSER_MARKETPLACE_IDS,
+  type BrowserMarketplaceId,
   BrowserMarketplaceIdSchema,
+  type BrowserProfileStatus,
   CreateSavedSearchInputSchema,
   CreateWatchlistEntryRequestSchema,
   LoadMoreRequestSchema,
+  type MarketplaceId,
   MarketplaceIdSchema,
   RescoreRequestSchema,
   SearchRequestSchema,
+  type SettingsResponse,
   UpdateEbayCredentialsInputSchema,
   UpdateSavedSearchInputSchema,
   UpdateSettingsInputSchema,
-  WatchlistSortOrderSchema,
-  type BrowserMarketplaceId,
-  type BrowserProfileStatus,
-  type MarketplaceId,
-  type SettingsResponse,
   type WatchlistSortOrder,
+  WatchlistSortOrderSchema,
 } from '../shared/index.ts';
 import { createEbayAdapter } from './adapters/ebay.ts';
 import { createFacebookAdapter } from './adapters/facebook.ts';
@@ -28,18 +28,18 @@ import { createMercariAdapter } from './adapters/mercari.ts';
 import { createPoshmarkAdapter } from './adapters/poshmark.ts';
 import type { ClockFn, FetchLike, MarketplaceAdapter, SleepFn } from './adapters/types.ts';
 import { BrowserSessionManager, type BrowserTransport } from './browser-session-manager.ts';
-import { openDatabase, type AppDatabase } from './db.ts';
+import { type AppDatabase, openDatabase } from './db.ts';
 import { ensureBaseDirectories, getProfileDir, resolveDataDir } from './paths.ts';
 import { SearchOrchestrator } from './search-orchestrator.ts';
-import { SecretsStore, type RawEbayCredentials } from './secrets.ts';
+import { type RawEbayCredentials, SecretsStore } from './secrets.ts';
 import { ThumbnailCache } from './thumbnails.ts';
 import { VisionSidecarManager, type VisionSidecarTransport } from './vision-sidecar-manager.ts';
-import { VisualScorer } from './visual-scorer.ts';
 import {
   discoverReferenceTargets,
   resolveReferenceImagesDir,
   resolveSafeReferenceImagePath,
 } from './visual-reference-library.ts';
+import { VisualScorer } from './visual-scorer.ts';
 
 export type TeardownHook = () => Promise<void> | void;
 

@@ -1,12 +1,12 @@
 import type { AppSettings, Listing, VisualMatch, VisualStatusNotice } from '../shared/index.ts';
 import type { FetchLike } from './adapters/types.ts';
-import { VisualEmbeddingCache } from './visual-embedding-cache.ts';
 import type {
   VisionSidecarEmbedding,
   VisionSidecarManager,
   VisionSidecarScoreListingInput,
   VisionSidecarScorePhotoInput,
 } from './vision-sidecar-manager.ts';
+import { VisualEmbeddingCache } from './visual-embedding-cache.ts';
 import { discoverReferenceTargets, resolveReferenceImagesDir } from './visual-reference-library.ts';
 
 const DEFAULT_PHOTO_CONCURRENCY = 6;

@@ -1,5 +1,5 @@
-import { serve, type ServerType } from '@hono/node-server';
-import { createApp, type AppInstance, type CreateAppDeps } from './app.ts';
+import { type ServerType, serve } from '@hono/node-server';
+import { type AppInstance, type CreateAppDeps, createApp } from './app.ts';
 
 export const BIND_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 4173;

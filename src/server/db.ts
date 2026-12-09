@@ -2,14 +2,14 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  type AppSettings,
   AppSettingsSchema,
-  WatchlistEntrySchema,
   createDefaultAppSettings,
   createDefaultMarketplaceRetrySettings,
-  sortWatchlistEntries,
-  type AppSettings,
   type MarketplaceId,
+  sortWatchlistEntries,
   type WatchlistEntry,
+  WatchlistEntrySchema,
   type WatchlistSnapshotInput,
   type WatchlistSortOrder,
 } from '../shared/index.ts';

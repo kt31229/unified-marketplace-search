@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  type BrowserMarketplaceId,
   MARKETPLACE_IDS,
   MARKETPLACE_LABELS,
-  type BrowserMarketplaceId,
   type MarketplaceId,
   type MarketplaceStatus,
 } from '../../shared/index.ts';

@@ -3,18 +3,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BrowserSessionManager,
-  type BrowserContextHandle,
-  type BrowserPageHandle,
-  type BrowserResponseHandle,
-  type BrowserTransport,
-} from '../../src/server/browser-session-manager.ts';
-import {
   createPoshmarkAdapter,
   type PoshmarkNativeQuery,
 } from '../../src/server/adapters/poshmark.ts';
-import { createDefaultAppSettings, createDefaultUnifiedFilter } from '../../src/shared/index.ts';
 import type { AdapterExecutionContext as ServerAdapterContext } from '../../src/server/adapters/types.ts';
+import {
+  type BrowserContextHandle,
+  type BrowserPageHandle,
+  type BrowserResponseHandle,
+  BrowserSessionManager,
+  type BrowserTransport,
+} from '../../src/server/browser-session-manager.ts';
+import { createDefaultAppSettings, createDefaultUnifiedFilter } from '../../src/shared/index.ts';
 
 function makeContext(overrides: Partial<ServerAdapterContext> = {}): ServerAdapterContext {
   return {

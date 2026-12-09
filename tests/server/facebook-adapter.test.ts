@@ -2,23 +2,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createFacebookAdapter } from '../../src/server/adapters/facebook.ts';
+import type { AdapterExecutionContext } from '../../src/server/adapters/types.ts';
 import {
   BrowserSessionManager,
   type BrowserTransport,
 } from '../../src/server/browser-session-manager.ts';
 import {
-  createScriptedFacebookTransport,
-  wrapRelayHtml,
-  type FacebookMockStep,
-} from './helpers/facebook-transport.ts';
-import { createFacebookAdapter } from '../../src/server/adapters/facebook.ts';
-import type { AdapterExecutionContext } from '../../src/server/adapters/types.ts';
-import {
   createDefaultAppSettings,
   createDefaultUnifiedFilter,
-  sortListings,
   type Listing,
+  sortListings,
 } from '../../src/shared/index.ts';
+import {
+  createScriptedFacebookTransport,
+  type FacebookMockStep,
+  wrapRelayHtml,
+} from './helpers/facebook-transport.ts';
 
 function makeContext(overrides: Partial<AdapterExecutionContext> = {}): AdapterExecutionContext {
   return {

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
-  MARKETPLACE_IDS,
   type AppSettings,
   type Listing,
+  MARKETPLACE_IDS,
   type MarketplaceId,
   type MarketplaceStatus,
   type RescoreResponse,
@@ -14,15 +14,7 @@ import {
   type UnifiedFilter,
   type VisualStatusNotice,
 } from '../shared/index.ts';
-import { listingVisualKey, type VisualScorer } from './visual-scorer.ts';
-import type { SecretsStore } from './secrets.ts';
 import { applyPostFilters } from './adapters/post-filter.ts';
-import {
-  defaultSleep,
-  formatRetryFailureMessage,
-  formatRetrySuccessNotice,
-  isRetryableRunStatus,
-} from './adapters/utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -31,6 +23,14 @@ import type {
   MarketplaceAdapter,
   SleepFn,
 } from './adapters/types.ts';
+import {
+  defaultSleep,
+  formatRetryFailureMessage,
+  formatRetrySuccessNotice,
+  isRetryableRunStatus,
+} from './adapters/utils.ts';
+import type { SecretsStore } from './secrets.ts';
+import { listingVisualKey, type VisualScorer } from './visual-scorer.ts';
 
 const CACHE_TTL_MS = 60_000;
 

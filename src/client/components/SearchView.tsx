@@ -1,23 +1,21 @@
 import {
+  type CSSProperties,
+  type FocusEvent,
+  type KeyboardEvent,
   useCallback,
   useEffect,
   useId,
   useRef,
   useState,
-  type CSSProperties,
-  type FocusEvent,
-  type KeyboardEvent,
 } from 'react';
 import {
-  MARKETPLACE_IDS,
-  MARKETPLACE_LABELS,
-  isVisualMatchAtOrAboveThreshold,
-  sortListingsForDisplay,
-  validateSearchDraft,
   type BrowserMarketplaceId,
   type ClientSortMode,
+  isVisualMatchAtOrAboveThreshold,
   type Listing,
   type ListingsBatchEvent,
+  MARKETPLACE_IDS,
+  MARKETPLACE_LABELS,
   type MarketplaceId,
   type MarketplaceStatus,
   type MarketplaceStatusEvent,
@@ -25,18 +23,20 @@ import {
   type RunCompleteEvent,
   type SearchRunStartedEvent,
   type SortOrder,
+  sortListingsForDisplay,
   type UnifiedFilter,
   type VisualStatusNotice,
   type VisualTargetsResponse,
+  validateSearchDraft,
 } from '../../shared/index.ts';
 import { readSseStream } from '../lib/sse.ts';
+import { ListingGrid } from './ListingGrid.tsx';
+import type { FetchLike } from './SettingsView.tsx';
+import { StatusStrip } from './StatusStrip.tsx';
 
 function clampThresholdPercent(ratio: number): number {
   return Math.min(95, Math.max(30, Math.round(ratio * 100)));
 }
-import { ListingGrid } from './ListingGrid.tsx';
-import type { FetchLike } from './SettingsView.tsx';
-import { StatusStrip } from './StatusStrip.tsx';
 
 function defaultVisualDisplaySort(fetchSortOrder: SortOrder): ClientSortMode {
   return fetchSortOrder === 'newest' ? 'visual_match_newest' : 'visual_match';

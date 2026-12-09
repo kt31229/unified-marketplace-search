@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, type AppInstance } from '../../src/server/app.ts';
 import type { MarketplaceAdapter } from '../../src/server/adapters/types.ts';
+import { type AppInstance, createApp } from '../../src/server/app.ts';
 import {
   createDefaultUnifiedFilter,
   type Listing,

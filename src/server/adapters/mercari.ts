@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import {
-  ListingSchema,
   type ConditionTier,
   type Listing,
+  ListingSchema,
   type MarketplaceId,
   type SortOrder,
   type UnifiedFilter,
@@ -13,12 +13,6 @@ import type {
   BrowserSessionManager,
 } from '../browser-session-manager.ts';
 import { applyPostFilters } from './post-filter.ts';
-import {
-  collectPhotoUrls,
-  createTimeoutRace,
-  formatErrorWithUpstreamDetail,
-  isTimeoutError,
-} from './utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -28,6 +22,12 @@ import type {
   ClockFn,
   MarketplaceAdapter,
 } from './types.ts';
+import {
+  collectPhotoUrls,
+  createTimeoutRace,
+  formatErrorWithUpstreamDetail,
+  isTimeoutError,
+} from './utils.ts';
 
 export const MERCARI_BATCH_SIZE = 100;
 export const MERCARI_TIMEOUT_MS = 20_000;

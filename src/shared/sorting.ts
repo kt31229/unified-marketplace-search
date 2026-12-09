@@ -1,6 +1,6 @@
 import {
-  MARKETPLACE_IDS,
   type Listing,
+  MARKETPLACE_IDS,
   type MarketplaceId,
   type SortOrder,
   type WatchlistEntry,

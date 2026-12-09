@@ -1,11 +1,11 @@
-import http from 'node:http';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  VisionSidecarManager,
   createLoopbackSidecarHandle,
+  VisionSidecarManager,
   type VisionSidecarTransport,
 } from '../../src/server/vision-sidecar-manager.ts';
 

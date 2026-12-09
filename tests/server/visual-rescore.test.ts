@@ -2,16 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, type AppInstance } from '../../src/server/app.ts';
 import type { MarketplaceAdapter } from '../../src/server/adapters/types.ts';
-import { VisualEmbeddingCache } from '../../src/server/visual-embedding-cache.ts';
-import { VisualScorer } from '../../src/server/visual-scorer.ts';
+import { type AppInstance, createApp } from '../../src/server/app.ts';
 import type {
   VisionSidecarEmbedding,
   VisionSidecarProcessHandle,
   VisionSidecarScoreRequest,
   VisionSidecarTransport,
 } from '../../src/server/vision-sidecar-manager.ts';
+import { VisualEmbeddingCache } from '../../src/server/visual-embedding-cache.ts';
+import { VisualScorer } from '../../src/server/visual-scorer.ts';
 import {
   createDefaultAppSettings,
   createDefaultUnifiedFilter,

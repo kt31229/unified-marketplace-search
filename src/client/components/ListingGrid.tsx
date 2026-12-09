@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { type CSSProperties, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
-  MARKETPLACE_LABELS,
   isVisualMatchAtOrAboveThreshold,
   type Listing,
+  MARKETPLACE_LABELS,
   type VisualMatch,
 } from '../../shared/index.ts';
 

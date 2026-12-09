@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDefaultAppSettings, createDefaultUnifiedFilter } from '../../src/shared/index.ts';
 import { createEbayAdapter } from '../../src/server/adapters/ebay.ts';
 import type { RawEbayCredentials } from '../../src/server/secrets.ts';
+import { createDefaultAppSettings, createDefaultUnifiedFilter } from '../../src/shared/index.ts';
 
 const VALID_CREDS: RawEbayCredentials = {
   clientId: 'app-id-123',

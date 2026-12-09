@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import {
-  DEFAULT_FACEBOOK_CITY_HUBS,
-  FACEBOOK_COOLDOWN_PROFILES,
-  ListingSchema,
   type AppSettings,
   type ConditionTier,
+  DEFAULT_FACEBOOK_CITY_HUBS,
+  FACEBOOK_COOLDOWN_PROFILES,
   type FacebookCityHub,
   type FacebookCooldownProfile,
   type Listing,
+  ListingSchema,
   type MarketplaceId,
   type MarketplaceRunStatus,
   type ShippingType,
@@ -21,16 +21,6 @@ import type {
   BrowserSessionManager,
 } from '../browser-session-manager.ts';
 import { applyPostFilters } from './post-filter.ts';
-import {
-  collectPhotoUrls,
-  createTimeoutRace,
-  defaultSleep,
-  formatRetryFailureMessage,
-  formatRetrySuccessNotice,
-  isRetryableRunStatus,
-  isTimeoutError,
-  summarizeUpstreamError,
-} from './utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -41,6 +31,16 @@ import type {
   MarketplaceAdapter,
   SleepFn,
 } from './types.ts';
+import {
+  collectPhotoUrls,
+  createTimeoutRace,
+  defaultSleep,
+  formatRetryFailureMessage,
+  formatRetrySuccessNotice,
+  isRetryableRunStatus,
+  isTimeoutError,
+  summarizeUpstreamError,
+} from './utils.ts';
 
 export const FACEBOOK_TIMEOUT_MS = 20_000;
 export const FACEBOOK_MIN_COOLDOWN_MS = 3_000;

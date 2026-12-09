@@ -3,12 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BrowserSessionManager,
-  buildHeadlessUserAgent,
-  detectInstalledChromiumMajorVersion,
   type BrowserContextHandle,
   type BrowserPageHandle,
+  BrowserSessionManager,
   type BrowserTransport,
+  buildHeadlessUserAgent,
+  detectInstalledChromiumMajorVersion,
   type LaunchPersistentContextOptions,
 } from '../../src/server/browser-session-manager.ts';
 import type { BrowserChannel } from '../../src/shared/index.ts';

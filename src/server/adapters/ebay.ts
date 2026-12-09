@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import {
-  ListingSchema,
   type ConditionTier,
   type Listing,
   type ListingFormat,
+  ListingSchema,
   type MarketplaceId,
   type ShippingType,
   type SortOrder,
@@ -12,7 +12,6 @@ import {
 } from '../../shared/index.ts';
 import type { RawEbayCredentials } from '../secrets.ts';
 import { applyPostFilters } from './post-filter.ts';
-import { collectPhotoUrls, formatErrorWithUpstreamDetail } from './utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -23,6 +22,7 @@ import type {
   FetchLike,
   MarketplaceAdapter,
 } from './types.ts';
+import { collectPhotoUrls, formatErrorWithUpstreamDetail } from './utils.ts';
 
 export const EBAY_OAUTH_URL = 'https://api.ebay.com/identity/v1/oauth2/token';
 export const EBAY_BROWSE_SEARCH_URL = 'https://api.ebay.com/buy/browse/v1/item_summary/search';

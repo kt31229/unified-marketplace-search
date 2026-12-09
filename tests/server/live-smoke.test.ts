@@ -1,20 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  DEFAULT_FACEBOOK_CITY_HUBS,
-  createDefaultAppSettings,
-  createDefaultMarketplaceRetrySettings,
-  type AppSettings,
-  type Listing,
-  type MarketplaceId,
-} from '../../src/shared/index.ts';
 import type { MarketplaceAdapter } from '../../src/server/adapters/types.ts';
 import {
   formatLiveSmokeReport,
+  type LiveSmokeSummary,
   parseLiveSmokeArgs,
   redactSensitiveText,
   runLiveSmoke,
-  type LiveSmokeSummary,
 } from '../../src/server/live-smoke.ts';
+import {
+  type AppSettings,
+  createDefaultAppSettings,
+  createDefaultMarketplaceRetrySettings,
+  DEFAULT_FACEBOOK_CITY_HUBS,
+  type Listing,
+  type MarketplaceId,
+} from '../../src/shared/index.ts';
 
 describe('parseLiveSmokeArgs & opt-in guard', () => {
   it('rejects execution when no explicit opt-in (--yes, UMS_LIVE_SMOKE=1, or npm_lifecycle_event=smoke:live) is present', () => {

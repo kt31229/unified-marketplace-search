@@ -6,6 +6,7 @@ Non-obvious constraints for agents running in this Windows workspace.
 
 - Run `npm ci` inside each new worktree (`Workspace: "share"` or `git worktree add`).
 - Never link `node_modules` with `mklink /J` on Windows: worktree cleanup follows junctions and deletes the parent workspace's `node_modules`.
+- When committing inside a fork worktree, include the one-line `git cherry-pick <sha>` (for the main workspace) or worktree path in the final summary so the user can build/run the new commit immediately.
 
 ## Windows Sandbox Boundaries
 
@@ -25,4 +26,5 @@ Non-obvious constraints for agents running in this Windows workspace.
 
 - Default read-only diff reviewers (such as `/code-review` subagents) to `Model: "flash"` to avoid `429 RESOURCE_EXHAUSTED` stalls when running parallel reviews.
 - Read-only review subagents can run `npm run lint`, `npm run typecheck`, and read-only `git`; leave `npm test` and `npm run build` to the parent agent (Vite/Vitest writes to `node_modules/.vite-temp/` and `dist/`, which fails with `EPERM` in the read-only sandbox).
+- Inside a git worktree, read-only review subagents lack `BypassSandbox` and cannot run `git`; export the diff to `.scratch/review-diff.patch` before spawning them, pass that path in their prompt, and delete it after review.
 
