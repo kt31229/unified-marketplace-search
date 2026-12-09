@@ -302,6 +302,7 @@ export interface ListingGridProps {
   onToggleWatchlist?: (listing: Listing) => void;
   newListingKeys?: ReadonlySet<string>;
   visualThreshold?: number;
+  showVisualMatch?: boolean;
 }
 
 export function ListingGrid({
@@ -310,8 +311,15 @@ export function ListingGrid({
   onToggleWatchlist,
   newListingKeys,
   visualThreshold = 0.65,
+  showVisualMatch = true,
 }: ListingGridProps) {
   const [selectedComparison, setSelectedComparison] = useState<Listing | null>(null);
+
+  useEffect(() => {
+    if (!showVisualMatch) {
+      setSelectedComparison(null);
+    }
+  }, [showVisualMatch]);
 
   if (listings.length === 0) {
     return <div className="panel-box text-sm text-slate-600">No matching Listings loaded yet.</div>;
@@ -326,9 +334,10 @@ export function ListingGrid({
           const key = `${listing.marketplace}:${listing.marketplaceListingId}`;
           const isWatchlisted = watchlistedKeys?.has(key) ?? false;
           const isNew = newListingKeys?.has(key) ?? false;
-          const isVisualMatch = listing.visualMatch
-            ? isVisualMatchAtOrAboveThreshold(listing.visualMatch.score, visualThreshold)
-            : false;
+          const isVisualMatch =
+            showVisualMatch && listing.visualMatch
+              ? isVisualMatchAtOrAboveThreshold(listing.visualMatch.score, visualThreshold)
+              : false;
 
           return (
             <article
@@ -366,7 +375,7 @@ export function ListingGrid({
                         Auction
                       </span>
                     )}
-                    {listing.visualMatch && (
+                    {showVisualMatch && listing.visualMatch && (
                       <VisualScorePill
                         visualMatch={listing.visualMatch}
                         threshold={visualThreshold}
@@ -432,7 +441,7 @@ export function ListingGrid({
         })}
       </div>
       <VisualComparisonDialog
-        listing={selectedComparison}
+        listing={showVisualMatch ? selectedComparison : null}
         onClose={() => setSelectedComparison(null)}
       />
     </>

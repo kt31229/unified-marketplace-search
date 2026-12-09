@@ -138,6 +138,10 @@ export function SearchView({
   const visualTriggerRef = useRef<HTMLButtonElement | null>(null);
   const visualPopoverRef = useRef<HTMLDivElement | null>(null);
   const visualCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasInitializedVisualSortRef = useRef(false);
+  const rescoreAbortRef = useRef<AbortController | null>(null);
+  const visualMatchEnabledRef = useRef(visualMatchEnabled);
+  visualMatchEnabledRef.current = visualMatchEnabled;
 
   const refreshVisualTargetSummary = useCallback(() => {
     fetchImpl('/api/visual/targets')
@@ -179,6 +183,9 @@ export function SearchView({
   }, []);
 
   const openVisualPopover = useCallback(() => {
+    if (!visualMatchEnabledRef.current) {
+      return;
+    }
     clearVisualCloseTimer();
     refreshVisualTargetSummary();
     setVisualPopoverOpen(true);
@@ -192,9 +199,26 @@ export function SearchView({
     }, 150);
   }, [clearVisualCloseTimer]);
 
-  useEffect(() => {
-    return () => clearVisualCloseTimer();
+  const resetVisualPopoverAndAbortRescore = useCallback(() => {
+    clearVisualCloseTimer();
+    setVisualPopoverOpen(false);
+    rescoreAbortRef.current?.abort();
+    rescoreAbortRef.current = null;
+    setIsRescoring(false);
   }, [clearVisualCloseTimer]);
+
+  useEffect(() => {
+    return () => {
+      clearVisualCloseTimer();
+      rescoreAbortRef.current?.abort();
+    };
+  }, [clearVisualCloseTimer]);
+
+  useEffect(() => {
+    if (!visualMatchEnabled) {
+      resetVisualPopoverAndAbortRescore();
+    }
+  }, [visualMatchEnabled, resetVisualPopoverAndAbortRescore]);
 
   const syncVisualPopoverFallbackPosition = useCallback(() => {
     const trigger = visualTriggerRef.current;
@@ -222,7 +246,7 @@ export function SearchView({
     if (!el) {
       return;
     }
-    if (visualPopoverOpen) {
+    if (visualMatchEnabled && visualPopoverOpen) {
       syncVisualPopoverFallbackPosition();
       if (typeof el.showPopover === 'function') {
         try {
@@ -242,7 +266,7 @@ export function SearchView({
         // Ignore if already closed
       }
     }
-  }, [visualPopoverOpen, syncVisualPopoverFallbackPosition]);
+  }, [visualMatchEnabled, visualPopoverOpen, syncVisualPopoverFallbackPosition]);
 
   useEffect(() => {
     if (!hasAdjustedThresholdRef.current && visualMatchThreshold === undefined) {
@@ -455,6 +479,10 @@ export function SearchView({
     setValidationError(null);
     setSessionNotice(null);
     setVisualStatusNotice(null);
+    rescoreAbortRef.current?.abort();
+    rescoreAbortRef.current = null;
+    setIsRescoring(false);
+    hasInitializedVisualSortRef.current = effectiveVisualMatchEnabled;
     setVisualMatchArmedForRun(effectiveVisualMatchEnabled);
     setClientSortMode(
       effectiveVisualMatchEnabled ? defaultVisualDisplaySort(params.sortOrder) : params.sortOrder,
@@ -517,6 +545,19 @@ export function SearchView({
   });
 
   const isLoadingMore = loadingMoreTarget !== null;
+  const isSearchInProgress = isStreaming || isLoadingMore || retryingMarketplace !== null;
+
+  const buildVisualSyncPayload = () => {
+    if (!visualMatchEnabled && !visualMatchArmedForRun) {
+      return {};
+    }
+    return {
+      visualMatchEnabled,
+      ...(visualMatchEnabled && activeReferenceTargetIds !== undefined
+        ? { referenceTargetIds: activeReferenceTargetIds }
+        : {}),
+    };
+  };
 
   const handleLoadMore = async (marketplace?: MarketplaceId) => {
     if (!searchRunId || loadingMoreTarget !== null) {
@@ -536,7 +577,10 @@ export function SearchView({
       const response = await fetchImpl(`/api/searches/${searchRunId}/load-more`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(marketplace ? { marketplace } : {}),
+        body: JSON.stringify({
+          ...(marketplace ? { marketplace } : {}),
+          ...buildVisualSyncPayload(),
+        }),
       });
       if (!response.ok) {
         const errJson = (await response.json().catch(() => ({}))) as { error?: string };
@@ -566,41 +610,85 @@ export function SearchView({
     }
   };
 
-  const handleRescoreLoadedListings = async () => {
-    if (!searchRunId || allListings.length === 0 || isRescoring) {
+  const handleRescoreLoadedListings = async (options?: { forceEnabled?: boolean }) => {
+    const effectiveEnabled = options?.forceEnabled ?? visualMatchEnabled;
+    if (
+      !effectiveEnabled ||
+      !searchRunId ||
+      allListings.length === 0 ||
+      isRescoring ||
+      isSearchInProgress
+    ) {
       return;
     }
+    rescoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    rescoreAbortRef.current = controller;
     setIsRescoring(true);
     setValidationError(null);
     try {
       const response = await fetchImpl(`/api/searches/${searchRunId}/rescore`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify(
           activeReferenceTargetIds !== undefined
             ? { referenceTargetIds: activeReferenceTargetIds }
             : {},
         ),
       });
+      if (controller.signal.aborted) {
+        return;
+      }
       if (!response.ok) {
         const errJson = (await response.json().catch(() => ({}))) as { error?: string };
+        if (controller.signal.aborted) {
+          return;
+        }
         setValidationError(errJson.error ?? `Re-score failed (${response.status}).`);
         return;
       }
       const json = (await response.json()) as RescoreResponse;
+      if (controller.signal.aborted) {
+        return;
+      }
       const updatedByKey = new Map(json.listings.map((item) => [listingKey(item), item]));
       setListingPages((prev) =>
         prev.map((page) => page.map((item) => updatedByKey.get(listingKey(item)) ?? item)),
       );
       setPendingBuffer((prev) => prev.map((item) => updatedByKey.get(listingKey(item)) ?? item));
       setVisualMatchArmedForRun(true);
-      setClientSortMode(defaultVisualDisplaySort(sortOrder));
+      if (!hasInitializedVisualSortRef.current) {
+        hasInitializedVisualSortRef.current = true;
+        setClientSortMode(defaultVisualDisplaySort(sortOrder));
+      }
       setVisualStatusNotice(json.visualStatus ?? null);
       setVisualPopoverOpen(false);
     } catch (error) {
-      setValidationError(error instanceof Error ? error.message : 'Re-score failed.');
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        setValidationError(error instanceof Error ? error.message : 'Re-score failed.');
+      }
     } finally {
-      setIsRescoring(false);
+      if (rescoreAbortRef.current === controller) {
+        rescoreAbortRef.current = null;
+        setIsRescoring(false);
+      }
+    }
+  };
+
+  const handleVisualMatchToggle = () => {
+    const nextEnabled = !visualMatchEnabled;
+    onVisualMatchEnabledChange?.(nextEnabled);
+    if (!nextEnabled) {
+      resetVisualPopoverAndAbortRescore();
+      return;
+    }
+    if (searchRunId && !hasInitializedVisualSortRef.current) {
+      hasInitializedVisualSortRef.current = true;
+      setClientSortMode(defaultVisualDisplaySort(sortOrder));
+    }
+    if (searchRunId && allListings.length > 0 && !isSearchInProgress && !isRescoring) {
+      void handleRescoreLoadedListings({ forceEnabled: true });
     }
   };
 
@@ -615,8 +703,16 @@ export function SearchView({
       onEnabledMarketplacesChange([...enabledMarketplaces, mp]);
     }
     try {
+      const syncPayload = buildVisualSyncPayload();
+      const hasSyncPayload = Object.keys(syncPayload).length > 0;
       const response = await fetchImpl(`/api/searches/${searchRunId}/retry/${mp}`, {
         method: 'POST',
+        ...(hasSyncPayload
+          ? {
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(syncPayload),
+            }
+          : {}),
       });
       if (!response.ok) {
         const errJson = (await response.json().catch(() => ({}))) as { error?: string };
@@ -693,7 +789,7 @@ export function SearchView({
   }
 
   const hasAnyVisualMatch = allListings.some((item) => Boolean(item.visualMatch));
-  const showVisualControls = visualMatchArmedForRun || hasAnyVisualMatch;
+  const showVisualControls = visualMatchEnabled && (visualMatchArmedForRun || hasAnyVisualMatch);
   const activeSortMode: ClientSortMode = showVisualControls ? clientSortMode : sortOrder;
   const visibleListings = allListings.filter((item) => visibleMarketplaces[item.marketplace]);
 
@@ -829,13 +925,39 @@ export function SearchView({
               ref={visualTriggerRef}
               type="button"
               aria-pressed={visualMatchEnabled}
-              aria-describedby={visualPopoverId}
-              {...({ interestfor: visualPopoverId } as Record<string, string>)}
+              aria-busy={isRescoring || undefined}
+              aria-describedby={visualMatchEnabled ? visualPopoverId : undefined}
+              {...(visualMatchEnabled
+                ? ({ interestfor: visualPopoverId } as Record<string, string>)
+                : {})}
               style={{ anchorName: '--visual-match-trigger' } as CSSProperties}
-              onClick={() => onVisualMatchEnabledChange?.(!visualMatchEnabled)}
-              className="mp-arm-btn"
+              onClick={handleVisualMatchToggle}
+              className="mp-arm-btn inline-flex items-center gap-1.5"
             >
-              Visual Match
+              {isRescoring && (
+                <svg
+                  data-testid="visual-scoring-indicator"
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  className="h-3.5 w-3.5 animate-spin"
+                >
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="3"
+                    className="opacity-25"
+                  />
+                  <path
+                    fill="currentColor"
+                    d="M4 12a8 8 0 0 1 8-8V1C5.925 1 1 5.925 1 12h3Z"
+                    className="opacity-75"
+                  />
+                </svg>
+              )}
+              <span>Visual Match</span>
             </button>
 
             <div
@@ -843,13 +965,13 @@ export function SearchView({
               id={visualPopoverId}
               role="region"
               aria-label="Visual Match options"
-              hidden={!visualPopoverOpen}
+              hidden={!visualMatchEnabled || !visualPopoverOpen}
               {...({ popover: 'manual' } as Record<string, string>)}
               style={{ positionAnchor: '--visual-match-trigger' } as CSSProperties}
               onMouseEnter={openVisualPopover}
               onMouseLeave={scheduleCloseVisualPopover}
               className={
-                visualPopoverOpen
+                visualMatchEnabled && visualPopoverOpen
                   ? 'visual-rescore-popover :popover-open'
                   : 'visual-rescore-popover'
               }
@@ -857,7 +979,13 @@ export function SearchView({
               <div className="text-xs font-medium text-slate-700">{visualTargetSummary}</div>
               <button
                 type="button"
-                disabled={!searchRunId || allListings.length === 0 || isRescoring}
+                disabled={
+                  !visualMatchEnabled ||
+                  !searchRunId ||
+                  allListings.length === 0 ||
+                  isRescoring ||
+                  isSearchInProgress
+                }
                 onClick={() => void handleRescoreLoadedListings()}
                 className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
@@ -879,7 +1007,7 @@ export function SearchView({
           </div>
         )}
 
-        {visualStatusNotice?.message && (
+        {visualMatchEnabled && visualStatusNotice?.message && (
           <div
             role="status"
             className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
@@ -988,6 +1116,7 @@ export function SearchView({
             onToggleWatchlist={onToggleWatchlist}
             newListingKeys={newListingKeys}
             visualThreshold={visualThresholdPct / 100}
+            showVisualMatch={visualMatchEnabled}
           />
 
           <footer className="panel-box flex flex-wrap items-center justify-between gap-3">

@@ -12,6 +12,7 @@ import {
   type SortOrder,
   type TranslationDiagnostic,
   type UnifiedFilter,
+  type VisualMatchSyncOptions,
   type VisualStatusNotice,
 } from '../shared/index.ts';
 import { applyPostFilters } from './adapters/post-filter.ts';
@@ -647,6 +648,27 @@ export class SearchOrchestrator {
     return Boolean(run && !run.abortController.signal.aborted);
   }
 
+  private syncRunVisualMatch(run: ActiveRunState, options?: VisualMatchSyncOptions): void {
+    if (!options || options.visualMatchEnabled === undefined) {
+      return;
+    }
+    if (!options.visualMatchEnabled) {
+      run.visualMatch = { enabled: false };
+      run.visualStatus = undefined;
+      return;
+    }
+    const nextReferenceTargetIds =
+      options.referenceTargetIds !== undefined
+        ? options.referenceTargetIds
+        : run.visualMatch?.referenceTargetIds;
+    run.visualMatch = {
+      enabled: true,
+      ...(nextReferenceTargetIds !== undefined
+        ? { referenceTargetIds: nextReferenceTargetIds }
+        : {}),
+    };
+  }
+
   /**
    * Re-scores the active search run's retained Listings against the requested Reference Targets
    * (or current Settings activeReferenceTargetIds), reusing cached photo embeddings with zero
@@ -655,19 +677,21 @@ export class SearchOrchestrator {
   async rescoreRun(
     runId: string,
     referenceTargetIds?: string[] | null,
+    requestSignal?: AbortSignal,
   ): Promise<RescoreResponse | null> {
     const run = this.runs.get(runId);
-    if (!run || run.abortController.signal.aborted) {
+    if (!run || run.abortController.signal.aborted || requestSignal?.aborted) {
       return null;
     }
 
-    run.visualMatch = {
+    const nextVisualMatch: SearchVisualMatchRequest = {
       enabled: true,
       ...(referenceTargetIds !== undefined ? { referenceTargetIds } : {}),
     };
 
     const retained = Array.from(run.listings.values());
     if (!this.visualScorer || retained.length === 0) {
+      run.visualMatch = nextVisualMatch;
       return {
         searchRunId: runId,
         listings: retained,
@@ -676,13 +700,22 @@ export class SearchOrchestrator {
       };
     }
 
+    const combinedSignal = requestSignal
+      ? AbortSignal.any([run.abortController.signal, requestSignal])
+      : run.abortController.signal;
+
     const scored = await this.visualScorer.scoreBatch({
       listings: retained,
       referenceTargetIds,
       clearExistingOnSkip: true,
-      signal: run.abortController.signal,
+      signal: combinedSignal,
     });
 
+    if (combinedSignal.aborted) {
+      return null;
+    }
+
+    run.visualMatch = nextVisualMatch;
     run.visualStatus = scored.visualStatus;
     for (const listing of scored.listings) {
       run.listings.set(listingVisualKey(listing), listing);
@@ -701,11 +734,14 @@ export class SearchOrchestrator {
     runId: string,
     targetMarketplace: MarketplaceId | undefined,
     emit: SseEmitter,
+    visualMatchOptions?: VisualMatchSyncOptions,
   ): Promise<boolean> {
     const run = this.runs.get(runId);
     if (!run) {
       return false;
     }
+
+    this.syncRunVisualMatch(run, visualMatchOptions);
 
     const targets = (targetMarketplace ? [targetMarketplace] : MARKETPLACE_IDS).filter((mp) => {
       const state = run.marketplaces.get(mp);
@@ -877,11 +913,14 @@ export class SearchOrchestrator {
     runId: string,
     marketplace: MarketplaceId,
     emit: SseEmitter,
+    visualMatchOptions?: VisualMatchSyncOptions,
   ): Promise<boolean> {
     const run = this.runs.get(runId);
     if (!run) {
       return false;
     }
+
+    this.syncRunVisualMatch(run, visualMatchOptions);
 
     this.clearMarketplaceChallenge(marketplace);
     if (marketplace === 'facebook') {

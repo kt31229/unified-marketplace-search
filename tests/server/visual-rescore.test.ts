@@ -513,4 +513,182 @@ describe('POST /api/searches/:runId/rescore', () => {
     expect(second.visualStatus?.status).toBe('error');
     expect(second.listings[0]?.visualMatch).toBeUndefined();
   });
+
+  it('syncs run.visualMatch on load-more and retry when visualMatchEnabled is passed', async () => {
+    const dataDir = createTempDir('ums-loadmore-sync-');
+    const refDir = createTempReferenceDir();
+    const scoreCalls: VisionSidecarScoreRequest[] = [];
+    const transport: VisionSidecarTransport = {
+      isInstalled: () => true,
+      async start(): Promise<VisionSidecarProcessHandle> {
+        return {
+          async health() {
+            return {
+              status: 'ready',
+              gpuName: 'Stub GPU',
+              cudaAvailable: true,
+              modelsLoaded: true,
+              indexImageCount: 1,
+              indexTargetCount: 1,
+            };
+          },
+          async indexReferences() {
+            return {
+              targets: [],
+              totalImages: 1,
+              indexedCount: 1,
+              skippedCount: 0,
+              removedCount: 0,
+              elapsedMs: 1,
+            };
+          },
+          async scoreBatch(req) {
+            scoreCalls.push(req);
+            const results: Record<
+              string,
+              {
+                score: number;
+                patchScore: number;
+                colorScore: number;
+                targetId: string;
+                targetName: string;
+                referenceImageId: string;
+                referenceImageRelativePath: string;
+                matchedPhotoUrl: string;
+                matchedPhotoIndex: number;
+              }
+            > = {};
+            for (const listing of req.listings) {
+              const photo = listing.photos[0];
+              if (!photo) continue;
+              results[listing.listingKey] = {
+                score: 0.85,
+                patchScore: 0.85,
+                colorScore: 0.85,
+                targetId: 't1',
+                targetName: 't1',
+                referenceImageId: 'img-1',
+                referenceImageRelativePath: 't1/ref.png',
+                matchedPhotoUrl: photo.photoUrl,
+                matchedPhotoIndex: 0,
+              };
+            }
+            return { results, embeddings: {} };
+          },
+          async stop() {},
+        };
+      },
+    };
+
+    const ebayAdapter: MarketplaceAdapter = {
+      id: 'ebay',
+      translateFilters: () => ({
+        marketplace: 'ebay',
+        status: 'exact',
+        notices: [],
+        nativeSearchUrl: 'https://ebay.com',
+      }),
+      executeInitial: async () => ({
+        runStatus: 'success',
+        listings: [makeListing({ marketplaceListingId: '1' })],
+        droppedMalformedCount: 0,
+        hasMore: true,
+        nextCursor: 'p2',
+      }),
+      loadMore: async () => ({
+        runStatus: 'success',
+        listings: [makeListing({ marketplaceListingId: '2' })],
+        droppedMalformedCount: 0,
+        hasMore: false,
+      }),
+    };
+
+    const makeEmptyAdapter = (mp: MarketplaceId): MarketplaceAdapter => ({
+      id: mp,
+      translateFilters: () => ({
+        marketplace: mp,
+        status: 'exact',
+        notices: [],
+        nativeSearchUrl: `https://${mp}.com`,
+      }),
+      executeInitial: async () => ({
+        runStatus: 'unconfigured',
+        listings: [],
+        droppedMalformedCount: 0,
+        hasMore: false,
+      }),
+      loadMore: async () => ({
+        runStatus: 'empty',
+        listings: [],
+        droppedMalformedCount: 0,
+        hasMore: false,
+      }),
+    });
+
+    const app = createApp({
+      dataDir,
+      visionSidecarTransport: transport,
+      visualPhotoFetch: async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }),
+      adapters: {
+        ebay: ebayAdapter,
+        poshmark: makeEmptyAdapter('poshmark'),
+        mercari: makeEmptyAdapter('mercari'),
+        facebook: makeEmptyAdapter('facebook'),
+      },
+    });
+    activeApps.push(app);
+
+    await app.app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { referenceImagesDir: refDir } }),
+    });
+
+    // Start run with visualMatch enabled -> scores initial batch (1 call)
+    const searchRes = await app.app.request('/api/searches/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        keywords: 'pajamas',
+        unifiedFilters: createDefaultUnifiedFilter(createDefaultAppSettings()),
+        sortOrder: 'relevance',
+        marketplaces: ['ebay'],
+        visualMatch: { enabled: true },
+      }),
+    });
+    const sseText = await searchRes.text();
+    const runId = sseText.match(/"searchRunId":"([^"]+)"/)?.[1];
+    expect(runId).toBeTruthy();
+    expect(scoreCalls).toHaveLength(1);
+
+    // Load more with visualMatchEnabled: false -> skips scoring
+    const loadMoreRes = await app.app.request(`/api/searches/${runId}/load-more`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ marketplace: 'ebay', visualMatchEnabled: false }),
+    });
+    expect(loadMoreRes.status).toBe(200);
+    await loadMoreRes.text();
+    expect(scoreCalls).toHaveLength(1);
+
+    // Retry with visualMatchEnabled: false -> skips scoring
+    const retryOffRes = await app.app.request(`/api/searches/${runId}/retry/ebay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visualMatchEnabled: false }),
+    });
+    expect(retryOffRes.status).toBe(200);
+    await retryOffRes.text();
+    expect(scoreCalls).toHaveLength(1);
+
+    // Retry with visualMatchEnabled: true -> scores newly fetched batch
+    const retryOnRes = await app.app.request(`/api/searches/${runId}/retry/ebay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visualMatchEnabled: true }),
+    });
+    expect(retryOnRes.status).toBe(200);
+    await retryOnRes.text();
+    expect(scoreCalls).toHaveLength(2);
+  });
 });

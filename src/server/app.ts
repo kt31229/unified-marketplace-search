@@ -14,11 +14,13 @@ import {
   type MarketplaceId,
   MarketplaceIdSchema,
   RescoreRequestSchema,
+  RetryMarketplaceRequestSchema,
   SearchRequestSchema,
   type SettingsResponse,
   UpdateEbayCredentialsInputSchema,
   UpdateSavedSearchInputSchema,
   UpdateSettingsInputSchema,
+  type VisualMatchSyncOptions,
   type WatchlistSortOrder,
   WatchlistSortOrderSchema,
 } from '../shared/index.ts';
@@ -42,6 +44,18 @@ import {
 import { VisualScorer } from './visual-scorer.ts';
 
 export type TeardownHook = () => Promise<void> | void;
+
+function extractVisualMatchSyncOptions(
+  data: VisualMatchSyncOptions,
+): VisualMatchSyncOptions | undefined {
+  if (data.visualMatchEnabled === undefined && data.referenceTargetIds === undefined) {
+    return undefined;
+  }
+  return {
+    visualMatchEnabled: data.visualMatchEnabled,
+    referenceTargetIds: data.referenceTargetIds,
+  };
+}
 
 export interface CreateAppDeps {
   dataDir?: string;
@@ -317,6 +331,7 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
     }
 
     let marketplace: MarketplaceId | undefined;
+    let visualMatchOptions: VisualMatchSyncOptions | undefined;
     try {
       const rawBody = await c.req.json();
       const parsed = LoadMoreRequestSchema.safeParse(rawBody);
@@ -324,17 +339,23 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
         return c.json({ error: 'Invalid load-more request', details: parsed.error.flatten() }, 400);
       }
       marketplace = parsed.data.marketplace;
+      visualMatchOptions = extractVisualMatchSyncOptions(parsed.data);
     } catch {
       // Optional JSON body
     }
 
     return streamSSE(c, async (stream) => {
-      await orchestrator.loadMore(runId, marketplace, async (evt) => {
-        await stream.writeSSE({
-          event: evt.event,
-          data: JSON.stringify(evt.data),
-        });
-      });
+      await orchestrator.loadMore(
+        runId,
+        marketplace,
+        async (evt) => {
+          await stream.writeSSE({
+            event: evt.event,
+            data: JSON.stringify(evt.data),
+          });
+        },
+        visualMatchOptions,
+      );
     });
   });
 
@@ -356,7 +377,7 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
       // Optional JSON body
     }
 
-    const result = await orchestrator.rescoreRun(runId, referenceTargetIds);
+    const result = await orchestrator.rescoreRun(runId, referenceTargetIds, c.req.raw.signal);
     if (!result) {
       return c.json({ error: 'Search run not found' }, 404);
     }
@@ -374,13 +395,30 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
       return c.json({ error: 'Invalid Marketplace' }, 400);
     }
 
+    let visualMatchOptions: VisualMatchSyncOptions | undefined;
+    try {
+      const rawBody = await c.req.json();
+      const parsed = RetryMarketplaceRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return c.json({ error: 'Invalid retry request', details: parsed.error.flatten() }, 400);
+      }
+      visualMatchOptions = extractVisualMatchSyncOptions(parsed.data);
+    } catch {
+      // Optional JSON body
+    }
+
     return streamSSE(c, async (stream) => {
-      await orchestrator.retryMarketplace(runId, mpParsed.data, async (evt) => {
-        await stream.writeSSE({
-          event: evt.event,
-          data: JSON.stringify(evt.data),
-        });
-      });
+      await orchestrator.retryMarketplace(
+        runId,
+        mpParsed.data,
+        async (evt) => {
+          await stream.writeSSE({
+            event: evt.event,
+            data: JSON.stringify(evt.data),
+          });
+        },
+        visualMatchOptions,
+      );
     });
   });
 

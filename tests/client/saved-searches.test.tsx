@@ -676,9 +676,9 @@ describe('Saved Searches Sidebar UI', () => {
       within(visualPopover).getByRole('button', { name: /Re-score loaded Listings/i }),
     );
     await waitFor(() => {
-      const rescoreCall = calls.find(
-        (c) => c.url === '/api/searches/run-saved-1/rescore' && c.method === 'POST',
-      );
+      const rescoreCall = calls
+        .filter((c) => c.url === '/api/searches/run-saved-1/rescore' && c.method === 'POST')
+        .at(-1);
       expect(rescoreCall?.body).toEqual({
         referenceTargetIds: ['blue-monkey', 'pink-hearts'],
       });

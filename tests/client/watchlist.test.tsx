@@ -470,6 +470,7 @@ describe('Watchlist UI and synchronized Listing card toggle', () => {
 
     const keywordInput = screen.getByLabelText(/Search keywords/i);
     await userEvent.type(keywordInput, 'roller rabbit pajamas');
+    await userEvent.click(screen.getByRole('button', { name: /^Visual Match$/i }));
     await userEvent.click(
       within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }),
     );

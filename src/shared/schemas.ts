@@ -518,11 +518,22 @@ export const SearchRequestSchema = z.object({
 
 export type SearchRequest = z.infer<typeof SearchRequestSchema>;
 
-export const LoadMoreRequestSchema = z.object({
+export const VisualMatchSyncOptionsSchema = z.object({
+  visualMatchEnabled: z.boolean().optional(),
+  referenceTargetIds: z.array(z.string().min(1)).nullable().optional(),
+});
+
+export type VisualMatchSyncOptions = z.infer<typeof VisualMatchSyncOptionsSchema>;
+
+export const LoadMoreRequestSchema = VisualMatchSyncOptionsSchema.extend({
   marketplace: MarketplaceIdSchema.optional(),
 });
 
 export type LoadMoreRequest = z.infer<typeof LoadMoreRequestSchema>;
+
+export const RetryMarketplaceRequestSchema = VisualMatchSyncOptionsSchema;
+
+export type RetryMarketplaceRequest = z.infer<typeof RetryMarketplaceRequestSchema>;
 
 export const RescoreRequestSchema = z.object({
   referenceTargetIds: z.array(z.string().min(1)).nullable().optional(),

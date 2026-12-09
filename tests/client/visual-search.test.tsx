@@ -520,15 +520,10 @@ describe('Search Visual Match UI & card comparison', () => {
 
     render(<App fetchImpl={fetchMock} />);
 
-    // Hover Visual Match toggle before searching -> popover opens with target summary & disabled re-score button
+    // Hover Visual Match toggle while OFF -> popover stays suppressed
     const visualToggle = screen.getByRole('button', { name: 'Visual Match' });
     await user.hover(visualToggle);
-    const popover = screen.getByRole('region', { name: /Visual Match options/i });
-    expect(popover).toBeVisible();
-    expect(popover).toHaveAttribute('popover');
-    expect(popover).toHaveTextContent('1 of 2 Reference Targets selected');
-    const rescoreBtn = within(popover).getByRole('button', { name: /Re-score loaded Listings/i });
-    expect(rescoreBtn).toBeDisabled();
+    expect(screen.queryByRole('region', { name: /Visual Match options/i })).not.toBeInTheDocument();
     await user.unhover(visualToggle);
 
     // Run a plain search (Visual Match off)
@@ -536,14 +531,10 @@ describe('Search Visual Match UI & card comparison', () => {
     await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
     await screen.findByText('Listing Alpha');
     expect(searchRequests).toHaveLength(1);
+    expect(rescoreRequests).toHaveLength(0);
 
-    // Hover Visual Match toggle again -> re-score button is now enabled
-    await user.hover(visualToggle);
-    expect(popover).toBeVisible();
-    expect(rescoreBtn).toBeEnabled();
-
-    // Click Re-score loaded Listings -> calls POST /api/searches/run-rescore-1/rescore with zero Marketplace re-queries
-    await user.click(rescoreBtn);
+    // Toggle Visual Match ON with loaded Listings -> auto-rescores in place with zero Marketplace re-queries
+    await user.click(visualToggle);
     await waitFor(() => {
       expect(rescoreRequests).toHaveLength(1);
     });
@@ -564,9 +555,27 @@ describe('Search Visual Match UI & card comparison', () => {
       expect(cards[1]).toContain('42%');
     });
     expect(screen.getByText(/1 match ≥ 65%/i)).toBeInTheDocument();
+
+    // Hover Visual Match toggle while ON -> popover opens with target summary & enabled re-score button
+    await user.unhover(visualToggle);
+    await user.hover(visualToggle);
+    const popover = screen.getByRole('region', { name: /Visual Match options/i });
+    expect(popover).toBeVisible();
+    expect(popover).toHaveAttribute('popover');
+    expect(popover).toHaveTextContent('1 of 2 Reference Targets selected');
+    const rescoreBtn = within(popover).getByRole('button', { name: /Re-score loaded Listings/i });
+    expect(rescoreBtn).toBeEnabled();
+
+    // Click Re-score loaded Listings -> calls POST /api/searches/run-rescore-1/rescore again
+    await user.click(rescoreBtn);
+    await waitFor(() => {
+      expect(rescoreRequests).toHaveLength(2);
+    });
+    expect(searchRequests).toHaveLength(1);
   });
 
-  it('keeps the Visual Match popover anchored and open across the hover bridge onto Re-score loaded Listings', async () => {
+  it('keeps the Visual Match popover anchored and open across the hover bridge onto Re-score loaded Listings when Visual Match is ON', async () => {
+    const user = userEvent.setup();
     const { fetchMock } = createBaseFetchMock({});
 
     render(<App fetchImpl={fetchMock} />);
@@ -576,6 +585,12 @@ describe('Search Visual Match UI & card comparison', () => {
       'anchor-name: --visual-match-trigger',
     );
 
+    // Hovering while OFF does not open the popover
+    fireEvent.mouseEnter(visualToggle);
+    expect(screen.queryByRole('region', { name: /Visual Match options/i })).not.toBeInTheDocument();
+
+    // Turn Visual Match ON, then hover -> popover opens and stays open across the hover bridge
+    await user.click(visualToggle);
     fireEvent.mouseEnter(visualToggle);
     const popover = screen.getByRole('region', { name: /Visual Match options/i });
     expect(popover).toBeVisible();
@@ -831,5 +846,435 @@ describe('Search Visual Match UI & card comparison', () => {
     expect(screen.getByRole('button', { name: '90%' }).closest('article')).toHaveClass(
       'listing-card-visual-match',
     );
+  });
+
+  it('hides visual controls, score pills, highlights, and reverts sort when toggled OFF, and remembers Display sort across OFF -> ON toggles', async () => {
+    const user = userEvent.setup();
+    const cheapHigh = makeListing({
+      marketplaceListingId: 'cheap-high',
+      title: 'Cheap Low Score',
+      price: 10,
+      adapterRank: 0,
+    });
+    const priceyBest = makeListing({
+      marketplaceListingId: 'pricey-best',
+      title: 'Pricey High Score',
+      price: 50,
+      adapterRank: 1,
+    });
+
+    let rescoreCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/settings') {
+        return new Response(
+          JSON.stringify({
+            settings: createDefaultAppSettings(),
+            ebay: { configured: true, origin: 'file', clientId: 'id', clientSecretMasked: '***' },
+            dataDir: '/tmp/ums',
+            browserProfiles: {
+              facebook: { exists: false, activeContext: false },
+              poshmark: { exists: false, activeContext: false },
+              mercari: { exists: false, activeContext: false },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/watchlist') {
+        return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+      }
+      if (url === '/api/saved-searches') {
+        return new Response(JSON.stringify({ savedSearches: [] }), { status: 200 });
+      }
+      if (url === '/api/visual/targets') {
+        return new Response(
+          JSON.stringify({
+            referenceImagesDir: null,
+            resolvedReferenceImagesDir: '/tmp/ref',
+            exists: true,
+            targets: [{ id: 't1', name: 'Polar Bears', imageCount: 1, swatchCount: 0, images: [] }],
+            activeReferenceTargetIds: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/searches/stream') {
+        return new Response(
+          makeSseStream([
+            {
+              event: 'run_started',
+              data: {
+                searchRunId: 'run-toggle',
+                diagnostics: {},
+                statuses: {
+                  ebay: {
+                    marketplace: 'ebay',
+                    runStatus: 'success',
+                    translationStatus: 'exact',
+                    notices: [],
+                    nativeSearchUrl: 'https://ebay.com',
+                    loadedCount: 2,
+                    droppedMalformedCount: 0,
+                  },
+                },
+              },
+            },
+            {
+              event: 'listings_batch',
+              data: {
+                searchRunId: 'run-toggle',
+                marketplace: 'ebay',
+                listings: [cheapHigh, priceyBest],
+                hasMore: false,
+              },
+            },
+            {
+              event: 'run_complete',
+              data: {
+                searchRunId: 'run-toggle',
+                statuses: {
+                  ebay: {
+                    marketplace: 'ebay',
+                    runStatus: 'success',
+                    translationStatus: 'exact',
+                    notices: [],
+                    nativeSearchUrl: 'https://ebay.com',
+                    loadedCount: 2,
+                    droppedMalformedCount: 0,
+                  },
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      if (url === '/api/searches/run-toggle/rescore') {
+        rescoreCount += 1;
+        return new Response(
+          JSON.stringify({
+            searchRunId: 'run-toggle',
+            cacheHits: 0,
+            cacheMisses: 2,
+            visualStatus: { status: 'ready', message: 'Scored against Polar Bears' },
+            listings: [
+              {
+                ...cheapHigh,
+                visualMatch: {
+                  score: 0.4,
+                  patchScore: 0.4,
+                  colorScore: 0.4,
+                  targetId: 't1',
+                  targetName: 'Polar Bears',
+                  referenceImageId: 'img-1',
+                  referenceImageRelativePath: 't1/ref.png',
+                  matchedPhotoUrl: 'https://images.example.com/cheap-high.jpg',
+                  matchedPhotoIndex: 0,
+                },
+              },
+              {
+                ...priceyBest,
+                visualMatch: {
+                  score: 0.92,
+                  patchScore: 0.94,
+                  colorScore: 0.88,
+                  targetId: 't1',
+                  targetName: 'Polar Bears',
+                  referenceImageId: 'img-1',
+                  referenceImageRelativePath: 't1/ref.png',
+                  matchedPhotoUrl: 'https://images.example.com/pricey-best.jpg',
+                  matchedPhotoIndex: 0,
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(<App fetchImpl={fetchMock} />);
+    await user.type(await screen.findByLabelText('Search keywords'), 'fleece');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
+    await screen.findByText('Cheap Low Score');
+
+    const getOrderedTitles = () =>
+      Array.from(screen.getByTestId('listing-grid').querySelectorAll('article')).map(
+        (card) => card.querySelector('a:not(.listing-thumb-link)')?.textContent ?? '',
+      );
+
+    // Fetch Sort order is relevance -> Cheap Low Score (rank 0) before Pricey High Score (rank 1)
+    expect(getOrderedTitles()).toEqual(['Cheap Low Score', 'Pricey High Score']);
+
+    // Toggle Visual Match ON -> auto-rescores, selects Visual Match: Best, shows controls & pills
+    const visualToggle = screen.getByRole('button', { name: 'Visual Match' });
+    await user.click(visualToggle);
+    await waitFor(() => expect(rescoreCount).toBe(1));
+    await waitFor(() => {
+      expect(getOrderedTitles()).toEqual(['Pricey High Score', 'Cheap Low Score']);
+    });
+    expect(screen.getByLabelText('Display sort')).toHaveValue('visual_match');
+    expect(screen.getByRole('button', { name: '92%' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '92%' }).closest('article')).toHaveClass(
+      'listing-card-visual-match',
+    );
+    expect(screen.getByText('Scored against Polar Bears')).toBeInTheDocument();
+
+    // Choose Display sort = Price: Low to High while Visual Match is ON
+    await user.selectOptions(screen.getByLabelText('Display sort'), 'price_asc');
+    expect(getOrderedTitles()).toEqual(['Cheap Low Score', 'Pricey High Score']);
+
+    // Manual Re-score loaded Listings preserves selected Display sort ('price_asc')
+    await user.hover(visualToggle);
+    await user.click(screen.getByRole('button', { name: /Re-score loaded Listings/i }));
+    await waitFor(() => expect(rescoreCount).toBe(2));
+    expect(screen.getByLabelText('Display sort')).toHaveValue('price_asc');
+    expect(getOrderedTitles()).toEqual(['Cheap Low Score', 'Pricey High Score']);
+
+    // Select Visual Match: Best before toggling OFF so we can verify OFF reverts & OFF->ON remembers it
+    await user.selectOptions(screen.getByLabelText('Display sort'), 'visual_match');
+    expect(getOrderedTitles()).toEqual(['Pricey High Score', 'Cheap Low Score']);
+
+    // Toggle Visual Match OFF -> hides controls, banner, score pills, highlights, and reverts sort to relevance
+    await user.click(visualToggle);
+    expect(screen.queryByLabelText('Display sort')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Match threshold')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '92%' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Scored against Polar Bears')).not.toBeInTheDocument();
+    expect(getOrderedTitles()).toEqual(['Cheap Low Score', 'Pricey High Score']);
+
+    // Change Display sort case: toggle ON -> select price_desc -> toggle OFF -> toggle ON -> remembers price_desc
+    await user.click(visualToggle);
+    await waitFor(() => expect(rescoreCount).toBe(3));
+    await user.selectOptions(screen.getByLabelText('Display sort'), 'price_desc');
+    await user.click(visualToggle);
+    expect(getOrderedTitles()).toEqual(['Cheap Low Score', 'Pricey High Score']);
+
+    await user.click(visualToggle);
+    await waitFor(() => expect(rescoreCount).toBe(4));
+    expect(screen.getByLabelText('Display sort')).toHaveValue('price_desc');
+    expect(getOrderedTitles()).toEqual(['Pricey High Score', 'Cheap Low Score']);
+  });
+
+  it('shows scoring indicator icon while re-scoring, aborts on toggle OFF, and skips auto-rescore while search is streaming', async () => {
+    const user = userEvent.setup();
+    const listing = makeListing({
+      marketplaceListingId: 'abort-1',
+      title: 'Abortable Fleece',
+      price: 25,
+    });
+
+    let resolveRescore!: (res: Response) => void;
+    let rescoreSignal: AbortSignal | undefined;
+    let rescoreCalls = 0;
+    let closeStream!: () => void;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/settings') {
+        return new Response(
+          JSON.stringify({
+            settings: createDefaultAppSettings(),
+            ebay: { configured: true, origin: 'file', clientId: 'id', clientSecretMasked: '***' },
+            dataDir: '/tmp/ums',
+            browserProfiles: {
+              facebook: { exists: false, activeContext: false },
+              poshmark: { exists: false, activeContext: false },
+              mercari: { exists: false, activeContext: false },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/watchlist') {
+        return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+      }
+      if (url === '/api/saved-searches') {
+        return new Response(JSON.stringify({ savedSearches: [] }), { status: 200 });
+      }
+      if (url === '/api/searches/stream') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { keywords?: string };
+        if (body.keywords === 'streaming-check') {
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `event: run_started\ndata: ${JSON.stringify({
+                    searchRunId: 'run-streaming',
+                    diagnostics: {},
+                    statuses: {
+                      ebay: {
+                        marketplace: 'ebay',
+                        runStatus: 'running',
+                        translationStatus: 'exact',
+                        notices: [],
+                        nativeSearchUrl: 'https://ebay.com',
+                        loadedCount: 0,
+                        droppedMalformedCount: 0,
+                      },
+                    },
+                  })}\n\nevent: listings_batch\ndata: ${JSON.stringify({
+                    searchRunId: 'run-streaming',
+                    marketplace: 'ebay',
+                    listings: [listing],
+                    hasMore: false,
+                  })}\n\n`,
+                ),
+              );
+              closeStream = () => {
+                controller.enqueue(
+                  encoder.encode(
+                    `event: run_complete\ndata: ${JSON.stringify({
+                      searchRunId: 'run-streaming',
+                      statuses: {
+                        ebay: {
+                          marketplace: 'ebay',
+                          runStatus: 'success',
+                          translationStatus: 'exact',
+                          notices: [],
+                          nativeSearchUrl: 'https://ebay.com',
+                          loadedCount: 1,
+                          droppedMalformedCount: 0,
+                        },
+                      },
+                    })}\n\n`,
+                  ),
+                );
+                controller.close();
+              };
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+        return new Response(
+          makeSseStream([
+            {
+              event: 'run_started',
+              data: {
+                searchRunId: 'run-abort',
+                diagnostics: {},
+                statuses: {
+                  ebay: {
+                    marketplace: 'ebay',
+                    runStatus: 'success',
+                    translationStatus: 'exact',
+                    notices: [],
+                    nativeSearchUrl: 'https://ebay.com',
+                    loadedCount: 1,
+                    droppedMalformedCount: 0,
+                  },
+                },
+              },
+            },
+            {
+              event: 'listings_batch',
+              data: {
+                searchRunId: 'run-abort',
+                marketplace: 'ebay',
+                listings: [listing],
+                hasMore: false,
+              },
+            },
+            {
+              event: 'run_complete',
+              data: {
+                searchRunId: 'run-abort',
+                statuses: {
+                  ebay: {
+                    marketplace: 'ebay',
+                    runStatus: 'success',
+                    translationStatus: 'exact',
+                    notices: [],
+                    nativeSearchUrl: 'https://ebay.com',
+                    loadedCount: 1,
+                    droppedMalformedCount: 0,
+                  },
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      if (url.endsWith('/rescore')) {
+        rescoreCalls += 1;
+        rescoreSignal = init?.signal ?? undefined;
+        return await new Promise<Response>((resolve) => {
+          resolveRescore = resolve;
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(<App fetchImpl={fetchMock} />);
+    const input = await screen.findByLabelText('Search keywords');
+    const visualToggle = screen.getByRole('button', { name: 'Visual Match' });
+
+    // 1. Toggle ON while a search stream is in progress does NOT trigger /rescore
+    await user.type(input, 'streaming-check');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
+    await screen.findByText('Abortable Fleece');
+    await user.click(visualToggle);
+    expect(rescoreCalls).toBe(0);
+    closeStream();
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }),
+      ).toBeEnabled();
+    });
+    // Turn Visual Match back OFF before next test phase
+    await user.click(visualToggle);
+
+    // 2. Toggle ON after search completes shows scoring indicator and aborts if toggled OFF
+    await user.clear(input);
+    await user.type(input, 'done-check');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
+    await screen.findByText('Abortable Fleece');
+
+    await user.click(visualToggle);
+    await waitFor(() => expect(rescoreCalls).toBe(1));
+    expect(screen.getByTestId('visual-scoring-indicator')).toBeInTheDocument();
+    expect(rescoreSignal?.aborted).toBe(false);
+
+    // Toggle OFF mid-rescore -> aborts request, removes indicator, ignores late response
+    await user.click(visualToggle);
+    expect(rescoreSignal?.aborted).toBe(true);
+    expect(screen.queryByTestId('visual-scoring-indicator')).not.toBeInTheDocument();
+
+    resolveRescore(
+      new Response(
+        JSON.stringify({
+          searchRunId: 'run-abort',
+          cacheHits: 0,
+          cacheMisses: 1,
+          listings: [
+            {
+              ...listing,
+              visualMatch: {
+                score: 0.95,
+                patchScore: 0.95,
+                colorScore: 0.95,
+                targetId: 't1',
+                targetName: 'Polar Bears',
+                referenceImageId: 'img-1',
+                referenceImageRelativePath: 't1/ref.png',
+                matchedPhotoUrl: 'https://images.example.com/abort-1.jpg',
+                matchedPhotoIndex: 0,
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole('button', { name: '95%' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Display sort')).not.toBeInTheDocument();
   });
 });
