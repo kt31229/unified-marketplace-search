@@ -691,4 +691,133 @@ describe('POST /api/searches/:runId/rescore', () => {
     await retryOnRes.text();
     expect(scoreCalls).toHaveLength(2);
   });
+
+  it('chunks large VisualScorer batches by maxPhotosPerBatch, merges results/embeddings, and respects AbortSignal between chunks', async () => {
+    const referenceImagesDir = createTempReferenceDir();
+    const readyStatus = {
+      status: 'ready' as const,
+      gpuName: 'RTX 5070 Ti',
+      cudaAvailable: true,
+      modelsLoaded: true,
+      idleTimeoutMinutes: 15,
+      indexImageCount: 1,
+      indexTargetCount: 1,
+      pipelineVersion: '1.0',
+      errorMessage: null,
+    };
+
+    const scoreCalls: VisionSidecarScoreRequest[] = [];
+    const embeddingCache = new VisualEmbeddingCache(20);
+    const scorer = new VisualScorer({
+      visionSidecarManager: {
+        isInstalled: () => true,
+        getStatus: async () => readyStatus,
+        scoreBatch: async (req) => {
+          scoreCalls.push(req);
+          const results: Record<
+            string,
+            {
+              score: number;
+              patchScore: number;
+              colorScore: number;
+              targetId: string;
+              targetName: string;
+              referenceImageId: string;
+              referenceImageRelativePath: string;
+              matchedPhotoUrl: string;
+              matchedPhotoIndex: number;
+            }
+          > = {};
+          const embeddings: Record<string, VisionSidecarEmbedding> = {};
+          for (const listing of req.listings) {
+            const photo = listing.photos[0]!;
+            embeddings[photo.photoUrl] = makeEmbedding(0.6);
+            results[listing.listingKey] = {
+              score: 0.77,
+              patchScore: 0.8,
+              colorScore: 0.7,
+              targetId: 't1',
+              targetName: 'Target 1',
+              referenceImageId: 'img-1',
+              referenceImageRelativePath: 't1/ref.png',
+              matchedPhotoUrl: photo.photoUrl,
+              matchedPhotoIndex: 0,
+            };
+          }
+          return { ok: true, status: readyStatus, response: { results, embeddings } };
+        },
+      },
+      getSettings: () => ({
+        ...createDefaultAppSettings(),
+        referenceImagesDir,
+      }),
+      embeddingCache,
+      maxPhotosPerBatch: 3,
+      photoFetch: async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+    });
+
+    // 5 Listings with 1-2 photos each = 7 photos total -> must split into chunks of <= 3 photos
+    const listings: Listing[] = [
+      makeListing({
+        marketplaceListingId: 'c1',
+        photoUrls: ['https://img/c1-1.jpg', 'https://img/c1-2.jpg'],
+      }),
+      makeListing({
+        marketplaceListingId: 'c2',
+        photoUrls: ['https://img/c2-1.jpg'],
+      }),
+      makeListing({
+        marketplaceListingId: 'c3',
+        photoUrls: ['https://img/c3-1.jpg', 'https://img/c3-2.jpg'],
+      }),
+      makeListing({
+        marketplaceListingId: 'c4',
+        photoUrls: ['https://img/c4-1.jpg'],
+      }),
+      makeListing({
+        marketplaceListingId: 'c5',
+        photoUrls: ['https://img/c5-1.jpg'],
+      }),
+    ];
+
+    const res = await scorer.scoreBatch({ listings });
+    expect(scoreCalls.length).toBeGreaterThan(1);
+    for (const call of scoreCalls) {
+      const photoCount = call.listings.reduce((sum, entry) => sum + entry.photos.length, 0);
+      expect(photoCount).toBeLessThanOrEqual(3);
+    }
+    expect(res.listings).toHaveLength(5);
+    expect(res.listings.every((l) => l.visualMatch?.score === 0.77)).toBe(true);
+    expect(embeddingCache.has('https://img/c1-1.jpg')).toBe(true);
+    expect(embeddingCache.has('https://img/c5-1.jpg')).toBe(true);
+
+    // AbortSignal triggered after first chunk stops subsequent chunks
+    const abortController = new AbortController();
+    let abortedCalls = 0;
+    const abortingScorer = new VisualScorer({
+      visionSidecarManager: {
+        isInstalled: () => true,
+        getStatus: async () => readyStatus,
+        scoreBatch: async () => {
+          abortedCalls += 1;
+          abortController.abort();
+          return { ok: true, status: readyStatus, response: { results: {} } };
+        },
+      },
+      getSettings: () => ({
+        ...createDefaultAppSettings(),
+        referenceImagesDir,
+      }),
+      maxPhotosPerBatch: 3,
+      photoFetch: async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+    });
+
+    const abortedRes = await abortingScorer.scoreBatch({
+      listings,
+      clearExistingOnSkip: true,
+      signal: abortController.signal,
+    });
+    expect(abortedCalls).toBe(1);
+    expect(abortedRes.listings.every((l) => l.visualMatch === undefined)).toBe(true);
+  });
 });

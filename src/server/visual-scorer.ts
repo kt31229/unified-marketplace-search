@@ -4,6 +4,7 @@ import type {
   VisionSidecarEmbedding,
   VisionSidecarManager,
   VisionSidecarScoreListingInput,
+  VisionSidecarScoreMatch,
   VisionSidecarScorePhotoInput,
 } from './vision-sidecar-manager.ts';
 import { VisualEmbeddingCache } from './visual-embedding-cache.ts';
@@ -11,6 +12,7 @@ import { discoverReferenceTargets, resolveReferenceImagesDir } from './visual-re
 
 const DEFAULT_PHOTO_CONCURRENCY = 6;
 const DEFAULT_PHOTO_TIMEOUT_MS = 8_000;
+const DEFAULT_MAX_PHOTOS_PER_BATCH = 12;
 
 export interface VisualScorerOptions {
   visionSidecarManager: Pick<VisionSidecarManager, 'isInstalled' | 'getStatus' | 'scoreBatch'>;
@@ -19,6 +21,7 @@ export interface VisualScorerOptions {
   photoFetch?: FetchLike;
   photoConcurrency?: number;
   photoTimeoutMs?: number;
+  maxPhotosPerBatch?: number;
 }
 
 export interface ScoreVisualBatchParams {
@@ -125,6 +128,31 @@ function finalizeSkippedListings(
   return clearExistingOnSkip ? listings.map(stripVisualMatch) : [...listings];
 }
 
+function chunkSidecarListings(
+  listings: readonly VisionSidecarScoreListingInput[],
+  maxPhotosPerBatch: number,
+): VisionSidecarScoreListingInput[][] {
+  const chunks: VisionSidecarScoreListingInput[][] = [];
+  let currentChunk: VisionSidecarScoreListingInput[] = [];
+  let currentPhotoCount = 0;
+
+  for (const listing of listings) {
+    const listingPhotoCount = listing.photos.length;
+    if (currentChunk.length > 0 && currentPhotoCount + listingPhotoCount > maxPhotosPerBatch) {
+      chunks.push(currentChunk);
+      currentChunk = [];
+      currentPhotoCount = 0;
+    }
+    currentChunk.push(listing);
+    currentPhotoCount += listingPhotoCount;
+  }
+
+  if (currentChunk.length > 0) {
+    chunks.push(currentChunk);
+  }
+  return chunks;
+}
+
 /**
  * Modular batch visual scorer that downloads Listing search-grid photos with bounded concurrency
  * and scores them against active Reference Targets via VisionSidecarManager.
@@ -139,6 +167,7 @@ export class VisualScorer {
   private readonly photoFetch: FetchLike;
   private readonly photoConcurrency: number;
   private readonly photoTimeoutMs: number;
+  private readonly maxPhotosPerBatch: number;
 
   constructor(options: VisualScorerOptions) {
     this.visionSidecarManager = options.visionSidecarManager;
@@ -147,6 +176,7 @@ export class VisualScorer {
     this.photoFetch = options.photoFetch ?? ((input, init) => globalThis.fetch(input, init));
     this.photoConcurrency = options.photoConcurrency ?? DEFAULT_PHOTO_CONCURRENCY;
     this.photoTimeoutMs = options.photoTimeoutMs ?? DEFAULT_PHOTO_TIMEOUT_MS;
+    this.maxPhotosPerBatch = Math.max(1, options.maxPhotosPerBatch ?? DEFAULT_MAX_PHOTOS_PER_BATCH);
   }
 
   isInstalled(): boolean {
@@ -311,37 +341,62 @@ export class VisualScorer {
       };
     }
 
-    const scoreResult = await this.visionSidecarManager.scoreBatch(
-      {
-        referenceDir,
-        activeTargetIds,
-        returnEmbeddings: uncachedUrls.length > 0,
-        listings: sidecarListings,
-      },
-      params.signal,
-    );
+    const chunks = chunkSidecarListings(sidecarListings, this.maxPhotosPerBatch);
+    const resultsMap: Record<string, VisionSidecarScoreMatch | null> = {};
 
-    if (!scoreResult.ok || !scoreResult.response) {
-      return {
-        listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
-        cacheHits,
-        cacheMisses,
-        visualStatus: {
-          status: scoreResult.status.status,
-          message:
-            scoreResult.status.errorMessage ??
-            'Visual matching sidecar is unavailable. Showing unscored Listings.',
-        },
-      };
-    }
-
-    if (scoreResult.response.embeddings) {
-      for (const [photoUrl, embedding] of Object.entries(scoreResult.response.embeddings)) {
-        this.embeddingCache.set(photoUrl, embedding);
+    for (const chunk of chunks) {
+      if (params.signal?.aborted) {
+        return {
+          listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
+          cacheHits,
+          cacheMisses,
+        };
       }
+
+      const chunkHasUncached = chunk.some((entry) =>
+        entry.photos.some((photo) => Boolean(photo.imageBase64)),
+      );
+      const scoreResult = await this.visionSidecarManager.scoreBatch(
+        {
+          referenceDir,
+          activeTargetIds,
+          returnEmbeddings: chunkHasUncached,
+          listings: chunk,
+        },
+        params.signal,
+      );
+
+      if (params.signal?.aborted) {
+        return {
+          listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
+          cacheHits,
+          cacheMisses,
+        };
+      }
+
+      if (!scoreResult.ok || !scoreResult.response) {
+        return {
+          listings: finalizeSkippedListings(params.listings, params.clearExistingOnSkip),
+          cacheHits,
+          cacheMisses,
+          visualStatus: {
+            status: scoreResult.status.status,
+            message:
+              scoreResult.status.errorMessage ??
+              'Visual matching sidecar is unavailable. Showing unscored Listings.',
+          },
+        };
+      }
+
+      if (scoreResult.response.embeddings) {
+        for (const [photoUrl, embedding] of Object.entries(scoreResult.response.embeddings)) {
+          this.embeddingCache.set(photoUrl, embedding);
+        }
+      }
+
+      Object.assign(resultsMap, scoreResult.response.results);
     }
 
-    const resultsMap = scoreResult.response.results;
     const scoredListings = params.listings.map((listing) => {
       const match = resultsMap[listingVisualKey(listing)];
       if (!match) {
