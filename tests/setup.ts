@@ -3,7 +3,12 @@ import { vi } from 'vitest';
 
 // Failed queries otherwise print the full DOM and role tree (~80KB per failure).
 configure({
-  getElementError: (message) => new Error(message ?? 'Testing Library query failed'),
+  getElementError: (message) => {
+    const cleaned = (message ?? 'Testing Library query failed').split(
+      '\n\nHere are the accessible roles:',
+    )[0];
+    return new Error(cleaned);
+  },
 });
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);

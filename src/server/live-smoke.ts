@@ -1,11 +1,11 @@
 import {
+  type AppSettings,
+  type ConditionTier,
   ConditionTierSchema,
   DEFAULT_FACEBOOK_CITY_HUBS,
   MARKETPLACE_IDS,
-  MarketplaceIdSchema,
-  type AppSettings,
-  type ConditionTier,
   type MarketplaceId,
+  MarketplaceIdSchema,
   type MarketplaceRunStatus,
   type UnifiedFilter,
 } from '../shared/index.ts';

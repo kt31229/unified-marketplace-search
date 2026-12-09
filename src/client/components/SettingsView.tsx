@@ -1,29 +1,47 @@
 import { useEffect, useState } from 'react';
 import {
   BROWSER_MARKETPLACE_IDS,
-  FACEBOOK_COOLDOWN_PROFILES,
-  FACEBOOK_COOLDOWN_PROFILE_IDS,
-  MARKETPLACE_IDS,
-  MARKETPLACE_LABELS,
-  createDefaultFacebookCityHubs,
-  createDefaultMarketplaceRetrySettings,
   type BrowserChannel,
   type BrowserMarketplaceId,
+  createDefaultFacebookCityHubs,
+  createDefaultMarketplaceRetrySettings,
+  FACEBOOK_COOLDOWN_PROFILE_IDS,
+  FACEBOOK_COOLDOWN_PROFILES,
   type FacebookCityHub,
   type FacebookCooldownProfile,
+  MARKETPLACE_IDS,
+  MARKETPLACE_LABELS,
   type MarketplaceId,
   type MarketplaceRetrySettings,
   type SettingsResponse,
+  type VisionSidecarStatus,
+  type VisualIndexRebuildResponse,
 } from '../../shared/index.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { formatVisionSidecarStatusLabel, getVisionSidecarBadgeClass } from './vision-status.ts';
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-export interface SettingsViewProps {
-  fetchImpl: FetchLike;
+const MIN_VISUAL_THRESHOLD_PCT = 30;
+const MAX_VISUAL_THRESHOLD_PCT = 95;
+const DEFAULT_VISUAL_THRESHOLD_PCT = 65;
+
+function clampVisualThresholdPct(pct: number): number {
+  return Math.min(
+    MAX_VISUAL_THRESHOLD_PCT,
+    Math.max(
+      MIN_VISUAL_THRESHOLD_PCT,
+      Number.isFinite(pct) ? Math.round(pct) : DEFAULT_VISUAL_THRESHOLD_PCT,
+    ),
+  );
 }
 
-export function SettingsView({ fetchImpl }: SettingsViewProps) {
+export interface SettingsViewProps {
+  fetchImpl: FetchLike;
+  onSettingsUpdated?: (updated: SettingsResponse) => void;
+}
+
+export function SettingsView({ fetchImpl, onSettingsUpdated }: SettingsViewProps) {
   const [data, setData] = useState<SettingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -54,6 +72,15 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
   const [facebookCooldownProfile, setFacebookCooldownProfile] =
     useState<FacebookCooldownProfile>('conservative');
 
+  // Visual Recognition state
+  const [referenceImagesDir, setReferenceImagesDir] = useState('');
+  const [visualIdleTimeoutInput, setVisualIdleTimeoutInput] = useState('15');
+  const [defaultVisualThresholdPctInput, setDefaultVisualThresholdPctInput] = useState(() =>
+    String(DEFAULT_VISUAL_THRESHOLD_PCT),
+  );
+  const [sidecarStatus, setSidecarStatus] = useState<VisionSidecarStatus | null>(null);
+  const [sidecarBusy, setSidecarBusy] = useState<'start' | 'stop' | 'rebuild' | null>(null);
+
   // Profile Reset <dialog> state
   const [resetTarget, setResetTarget] = useState<BrowserMarketplaceId | null>(null);
   const [openingProfile, setOpeningProfile] = useState<BrowserMarketplaceId | null>(null);
@@ -70,21 +97,37 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
     setHubs(res.settings.facebookCityHubs.map((h) => ({ ...h })));
     setFacebookCooldownProfile(res.settings.facebookCooldownProfile ?? 'conservative');
     setRetrySettings(res.settings.retrySettings ?? createDefaultMarketplaceRetrySettings());
+    setReferenceImagesDir(res.settings.referenceImagesDir ?? '');
+    setVisualIdleTimeoutInput(String(res.settings.visualSidecarIdleTimeoutMinutes ?? 15));
+    setDefaultVisualThresholdPctInput(
+      String(
+        clampVisualThresholdPct(
+          (res.settings.defaultVisualMatchThreshold ?? DEFAULT_VISUAL_THRESHOLD_PCT / 100) * 100,
+        ),
+      ),
+    );
   };
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetchImpl('/api/settings')
-      .then(async (res) => {
+    Promise.all([
+      fetchImpl('/api/settings').then(async (res) => {
         if (!res.ok) {
           throw new Error(`Failed to load settings (${res.status})`);
         }
         return (await res.json()) as SettingsResponse;
-      })
-      .then((json) => {
+      }),
+      fetchImpl('/api/visual/status')
+        .then(async (res) => (res.ok ? ((await res.json()) as VisionSidecarStatus) : null))
+        .catch(() => null),
+    ])
+      .then(([settingsJson, visualStatusJson]) => {
         if (active) {
-          syncFromResponse(json);
+          syncFromResponse(settingsJson);
+          if (visualStatusJson) {
+            setSidecarStatus(visualStatusJson);
+          }
           setErrorMessage(null);
         }
       })
@@ -121,7 +164,9 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
         setErrorMessage(errJson.error ?? fallbackError);
         return null;
       }
-      return (await res.json()) as SettingsResponse;
+      const updated = (await res.json()) as SettingsResponse;
+      onSettingsUpdated?.(updated);
+      return updated;
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : fallbackError);
       return null;
@@ -437,7 +482,7 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
             </span>
           </div>
 
-          <form onSubmit={handleSaveEbay} className="flex flex-col gap-3">
+          <form onSubmit={handleSaveEbay} className="flex flex-1 flex-col gap-3">
             <label className="flex flex-col gap-1 text-sm">
               <span className="font-medium text-slate-700">eBay Client ID</span>
               <input
@@ -498,14 +543,8 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="submit"
-                disabled={data?.ebay.origin === 'env'}
-                className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
-              >
-                Save eBay credentials
-              </button>
+            {verifyMessage && <p className="m-0 text-xs text-slate-600">{verifyMessage}</p>}
+            <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={handleVerifyEbay}
@@ -513,8 +552,14 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
               >
                 Verify credentials
               </button>
+              <button
+                type="submit"
+                disabled={data?.ebay.origin === 'env'}
+                className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+              >
+                Save eBay credentials
+              </button>
             </div>
-            {verifyMessage && <p className="m-0 text-xs text-slate-600">{verifyMessage}</p>}
           </form>
         </section>
 
@@ -523,7 +568,7 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
           <h2 className="m-0 text-base font-semibold text-slate-900">
             Browser &amp; Location Defaults
           </h2>
-          <form onSubmit={handleSaveDefaults} className="flex flex-col gap-3">
+          <form onSubmit={handleSaveDefaults} className="flex flex-1 flex-col gap-3">
             <label className="flex flex-col gap-1 text-sm">
               <span className="font-medium text-slate-700">Browser channel</span>
               <select
@@ -572,7 +617,7 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
               />
             </label>
 
-            <div className="pt-1">
+            <div className="mt-auto flex justify-end pt-1">
               <button
                 type="submit"
                 className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 cursor-pointer"
@@ -586,30 +631,12 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
 
       {/* Facebook City Hubs */}
       <section className="panel-box flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="m-0 text-base font-semibold text-slate-900">Facebook City Hubs</h2>
-            <p className="m-0 text-xs text-slate-600">
-              500-mile nationwide sweep hubs ({hubs.filter((h) => h.enabled).length} of{' '}
-              {hubs.length} enabled).
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setHubs(createDefaultFacebookCityHubs())}
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              Reset 8-city preset
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveHubs}
-              className="rounded-md bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
-            >
-              Save hubs
-            </button>
-          </div>
+        <div>
+          <h2 className="m-0 text-base font-semibold text-slate-900">Facebook City Hubs</h2>
+          <p className="m-0 text-xs text-slate-600">
+            500-mile nationwide sweep hubs ({hubs.filter((h) => h.enabled).length} of {hubs.length}{' '}
+            enabled).
+          </p>
         </div>
 
         <div className="grid gap-2 md:grid-cols-2">
@@ -690,34 +717,33 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
             Add hub
           </button>
         </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setHubs(createDefaultFacebookCityHubs())}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Reset 8-city preset
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveHubs}
+            className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 cursor-pointer"
+          >
+            Save hubs
+          </button>
+        </div>
       </section>
 
       {/* Automatic Retries */}
       <section className="panel-box flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="m-0 text-base font-semibold text-slate-900">Automatic Retries</h2>
-            <p className="m-0 text-xs text-slate-600">
-              Retry failed initial searches, Load more requests, and queries to each Facebook City
-              Hub after a fixed wait before surfacing an error.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setRetrySettings(createDefaultMarketplaceRetrySettings())}
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              Reset defaults
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveRetrySettings}
-              className="rounded-md bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
-            >
-              Save retry settings
-            </button>
-          </div>
+        <div>
+          <h2 className="m-0 text-base font-semibold text-slate-900">Automatic Retries</h2>
+          <p className="m-0 text-xs text-slate-600">
+            Retry failed initial searches, Load more requests, and queries to each Facebook City Hub
+            after a fixed wait before surfacing an error.
+          </p>
         </div>
 
         <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-4">
@@ -775,6 +801,259 @@ export function SettingsView({ fetchImpl }: SettingsViewProps) {
             );
           })}
         </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setRetrySettings(createDefaultMarketplaceRetrySettings())}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Reset defaults
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveRetrySettings}
+            className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 cursor-pointer"
+          >
+            Save retry settings
+          </button>
+        </div>
+      </section>
+
+      {/* Visual Recognition */}
+      <section className="panel-box flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="m-0 text-base font-semibold text-slate-900">Visual Recognition</h2>
+            <p className="m-0 text-xs text-slate-600">
+              Configure local <strong>Reference Targets</strong>, GPU sidecar lifecycle, and idle
+              VRAM unload timeout.
+            </p>
+          </div>
+          <span
+            data-testid="settings-sidecar-status"
+            className={`rounded-full border px-2.5 py-1 text-xs font-medium ${getVisionSidecarBadgeClass(
+              sidecarStatus?.status ?? null,
+            )}`}
+          >
+            {formatVisionSidecarStatusLabel(sidecarStatus)}
+          </span>
+        </div>
+
+        {sidecarStatus?.errorMessage && (
+          <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {sidecarStatus.errorMessage}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={
+              sidecarBusy !== null ||
+              !sidecarStatus ||
+              sidecarStatus.status === 'not_installed' ||
+              sidecarStatus.status === 'ready' ||
+              sidecarStatus.status === 'starting'
+            }
+            onClick={() => {
+              setSidecarBusy('start');
+              setStatusMessage(null);
+              setErrorMessage(null);
+              void fetchImpl('/api/visual/sidecar/start', { method: 'POST' })
+                .then(async (res) => {
+                  const json = (await res.json()) as VisionSidecarStatus;
+                  setSidecarStatus(json);
+                  if (json.status === 'ready') {
+                    setStatusMessage('Vision sidecar started.');
+                  } else if (json.errorMessage) {
+                    setErrorMessage(json.errorMessage);
+                  }
+                })
+                .catch((err: unknown) => {
+                  setErrorMessage(
+                    err instanceof Error ? err.message : 'Failed to start vision sidecar.',
+                  );
+                })
+                .finally(() => setSidecarBusy(null));
+            }}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            {sidecarBusy === 'start' ? 'Starting…' : 'Start sidecar'}
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              sidecarBusy !== null ||
+              !sidecarStatus ||
+              sidecarStatus.status === 'idle' ||
+              sidecarStatus.status === 'not_installed'
+            }
+            onClick={() => {
+              setSidecarBusy('stop');
+              setStatusMessage(null);
+              setErrorMessage(null);
+              void fetchImpl('/api/visual/sidecar/stop', { method: 'POST' })
+                .then(async (res) => {
+                  const json = (await res.json()) as VisionSidecarStatus;
+                  setSidecarStatus(json);
+                  setStatusMessage('Vision sidecar stopped.');
+                })
+                .catch((err: unknown) => {
+                  setErrorMessage(
+                    err instanceof Error ? err.message : 'Failed to stop vision sidecar.',
+                  );
+                })
+                .finally(() => setSidecarBusy(null));
+            }}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            {sidecarBusy === 'stop' ? 'Stopping…' : 'Stop sidecar'}
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              sidecarBusy !== null || !sidecarStatus || sidecarStatus.status === 'not_installed'
+            }
+            onClick={() => {
+              setSidecarBusy('rebuild');
+              setStatusMessage(null);
+              setErrorMessage(null);
+              void fetchImpl('/api/visual/index/rebuild', { method: 'POST' })
+                .then(async (res) => {
+                  const json = (await res.json()) as VisualIndexRebuildResponse;
+                  setSidecarStatus(json.status);
+                  if (json.ok && json.result) {
+                    setStatusMessage(
+                      `Rebuilt Reference Index: ${json.result.totalImages} images (${json.result.indexedCount} indexed).`,
+                    );
+                  } else {
+                    setErrorMessage(
+                      json.status.errorMessage ?? 'Failed to rebuild Reference Index.',
+                    );
+                  }
+                })
+                .catch((err: unknown) => {
+                  setErrorMessage(
+                    err instanceof Error ? err.message : 'Failed to rebuild Reference Index.',
+                  );
+                })
+                .finally(() => setSidecarBusy(null));
+            }}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            {sidecarBusy === 'rebuild' ? 'Rebuilding…' : 'Rebuild Reference Index'}
+          </button>
+
+          {sidecarStatus && sidecarStatus.status === 'ready' && (
+            <span className="text-xs text-slate-600 tabular">
+              Index: {sidecarStatus.indexImageCount} images across {sidecarStatus.indexTargetCount}{' '}
+              targets
+            </span>
+          )}
+        </div>
+
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const trimmed = referenceImagesDir.trim();
+            const parsedTimeout = Number.parseInt(visualIdleTimeoutInput, 10);
+            const clampedTimeout = Math.max(
+              1,
+              Math.min(240, Number.isFinite(parsedTimeout) ? parsedTimeout : 15),
+            );
+            const parsedThresholdPct = Number.parseInt(defaultVisualThresholdPctInput, 10);
+            const clampedThresholdPct = clampVisualThresholdPct(parsedThresholdPct);
+            setVisualIdleTimeoutInput(String(clampedTimeout));
+            setDefaultVisualThresholdPctInput(String(clampedThresholdPct));
+            void putSettings(
+              {
+                settings: {
+                  referenceImagesDir: trimmed || null,
+                  visualSidecarIdleTimeoutMinutes: clampedTimeout,
+                  defaultVisualMatchThreshold: clampedThresholdPct / 100,
+                },
+              },
+              'Failed to save visual recognition settings',
+            ).then((res) => {
+              if (res) {
+                syncFromResponse(res);
+                setStatusMessage('Visual recognition settings saved.');
+              }
+            });
+          }}
+        >
+          <div className="flex flex-wrap items-start gap-3">
+            <div className="flex min-w-[260px] flex-1 flex-col gap-1">
+              <label htmlFor="reference-images-dir" className="text-xs font-medium text-slate-700">
+                Reference images directory
+              </label>
+              <input
+                id="reference-images-dir"
+                type="text"
+                value={referenceImagesDir}
+                onChange={(e) => setReferenceImagesDir(e.target.value)}
+                placeholder="./reference_images (default)"
+                aria-describedby="reference-images-dir-hint"
+                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
+              />
+              <span id="reference-images-dir-hint" className="text-[11px] text-slate-500">
+                One subfolder per Reference Target, or loose image files in the root folder.
+              </span>
+            </div>
+
+            <div className="flex w-48 flex-col gap-1">
+              <label htmlFor="visual-idle-timeout" className="text-xs font-medium text-slate-700">
+                Idle unload timeout (minutes)
+              </label>
+              <input
+                id="visual-idle-timeout"
+                type="number"
+                min={1}
+                max={240}
+                value={visualIdleTimeoutInput}
+                onChange={(e) => setVisualIdleTimeoutInput(e.target.value)}
+                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 tabular"
+              />
+              <span className="text-[11px] text-slate-500">Default: 15 minutes (1–240).</span>
+            </div>
+
+            <div className="flex w-52 flex-col gap-1">
+              <label
+                htmlFor="default-visual-threshold"
+                className="text-xs font-medium text-slate-700"
+              >
+                Default match threshold (%)
+              </label>
+              <input
+                id="default-visual-threshold"
+                type="number"
+                min={MIN_VISUAL_THRESHOLD_PCT}
+                max={MAX_VISUAL_THRESHOLD_PCT}
+                step={1}
+                value={defaultVisualThresholdPctInput}
+                onChange={(e) => setDefaultVisualThresholdPctInput(e.target.value)}
+                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 tabular"
+              />
+              <span className="text-[11px] text-slate-500">
+                Default: {DEFAULT_VISUAL_THRESHOLD_PCT}% ({MIN_VISUAL_THRESHOLD_PCT}–
+                {MAX_VISUAL_THRESHOLD_PCT}).
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="submit"
+              className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 cursor-pointer"
+            >
+              Save visual settings
+            </button>
+          </div>
+        </form>
       </section>
 
       {/* Browser Sessions & Profiles */}

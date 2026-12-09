@@ -1,17 +1,16 @@
 import { z } from 'zod';
 import {
-  ListingSchema,
   type ConditionTier,
   type Listing,
+  ListingSchema,
   type MarketplaceId,
-  type SortOrder,
   type ShippingType,
+  type SortOrder,
   type TranslationStatus,
   type UnifiedFilter,
 } from '../../shared/index.ts';
 import type { BrowserPageHandle, BrowserSessionManager } from '../browser-session-manager.ts';
 import { applyPostFilters } from './post-filter.ts';
-import { createTimeoutRace, formatErrorWithUpstreamDetail, isTimeoutError } from './utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -21,6 +20,12 @@ import type {
   ClockFn,
   MarketplaceAdapter,
 } from './types.ts';
+import {
+  collectPhotoUrls,
+  createTimeoutRace,
+  formatErrorWithUpstreamDetail,
+  isTimeoutError,
+} from './utils.ts';
 
 export const POSHMARK_PAGE_COUNT = 48;
 export const POSHMARK_TIMEOUT_MS = 20_000;
@@ -232,6 +237,13 @@ function normalizePoshmarkNode(
   const { shippingPrice, shippingType } = mapPoshmarkShipping(node.shipping_discount_type);
   const thumbnailUrl =
     node.cover_shot?.url_small ?? node.cover_shot?.url ?? node.picture_url ?? null;
+  const fullResPhotoUrl =
+    node.cover_shot?.url_large ??
+    node.cover_shot?.url ??
+    node.picture_url ??
+    node.cover_shot?.url_small ??
+    null;
+  const photoUrls = collectPhotoUrls([fullResPhotoUrl]);
 
   const candidate: Listing = {
     marketplace: 'poshmark',
@@ -245,6 +257,7 @@ function normalizePoshmarkNode(
     bidCount: null,
     buyNowPrice: null,
     thumbnailUrl,
+    ...(photoUrls ? { photoUrls } : {}),
     conditionLabel: node.condition ?? null,
     locationLabel: null,
     listedAt: node.first_published_at ?? node.created_at ?? null,

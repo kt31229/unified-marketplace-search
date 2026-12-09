@@ -99,6 +99,27 @@ export const UnifiedFilterSchema = z
 
 export type UnifiedFilter = z.infer<typeof UnifiedFilterSchema>;
 
+export const VisualMatchSchema = z.object({
+  score: z.number().min(0).max(1),
+  patchScore: z.number().min(0).max(1),
+  colorScore: z.number().min(0).max(1),
+  targetId: z.string().min(1),
+  targetName: z.string().min(1),
+  referenceImageId: z.string().min(1),
+  referenceImageRelativePath: z.string().min(1),
+  matchedPhotoUrl: z.string().url(),
+  matchedPhotoIndex: z.number().int().nonnegative(),
+});
+
+export type VisualMatch = z.infer<typeof VisualMatchSchema>;
+
+export const VisualStatusNoticeSchema = z.object({
+  status: z.string().min(1),
+  message: z.string().nullable().optional(),
+});
+
+export type VisualStatusNotice = z.infer<typeof VisualStatusNoticeSchema>;
+
 export const ListingSchema = z.object({
   marketplace: MarketplaceIdSchema,
   marketplaceListingId: z.string().min(1),
@@ -111,11 +132,13 @@ export const ListingSchema = z.object({
   bidCount: z.number().int().nonnegative().nullable(),
   buyNowPrice: z.number().nonnegative().nullable(),
   thumbnailUrl: z.string().url().nullable(),
+  photoUrls: z.array(z.string().url()).max(4).optional(),
   conditionLabel: z.string().nullable(),
   locationLabel: z.string().nullable(),
   listedAt: z.string().nullable(),
   adapterRank: z.number().int().nonnegative(),
   hubSlug: z.string().nullable().optional(),
+  visualMatch: VisualMatchSchema.optional(),
 });
 
 export type Listing = z.infer<typeof ListingSchema>;
@@ -148,6 +171,14 @@ export const MarketplaceStatusSchema = z.object({
 
 export type MarketplaceStatus = z.infer<typeof MarketplaceStatusSchema>;
 
+export const SavedSearchVisualMatchConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  referenceTargetIds: z.array(z.string().min(1)).nullable().default(null),
+  matchThreshold: z.number().min(0.3).max(0.95).default(0.65),
+});
+
+export type SavedSearchVisualMatchConfig = z.infer<typeof SavedSearchVisualMatchConfigSchema>;
+
 export const SavedSearchSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1),
@@ -155,6 +186,7 @@ export const SavedSearchSchema = z.object({
   unifiedFilters: UnifiedFilterSchema,
   marketplaces: z.array(MarketplaceIdSchema).min(1),
   sortOrder: SortOrderSchema,
+  visualMatchConfig: SavedSearchVisualMatchConfigSchema.optional(),
   createdAt: z.string(),
   lastRunAt: z.string().nullable(),
 });
@@ -167,6 +199,7 @@ export const CreateSavedSearchInputSchema = z.object({
   unifiedFilters: UnifiedFilterSchema,
   marketplaces: z.array(MarketplaceIdSchema).min(1, 'Select at least one Marketplace'),
   sortOrder: SortOrderSchema.default('relevance'),
+  visualMatchConfig: SavedSearchVisualMatchConfigSchema.optional(),
 });
 
 export type CreateSavedSearchInput = z.infer<typeof CreateSavedSearchInputSchema>;
@@ -178,6 +211,7 @@ export const UpdateSavedSearchInputSchema = z
     unifiedFilters: UnifiedFilterSchema.optional(),
     marketplaces: z.array(MarketplaceIdSchema).min(1, 'Select at least one Marketplace').optional(),
     sortOrder: SortOrderSchema.optional(),
+    visualMatchConfig: SavedSearchVisualMatchConfigSchema.optional(),
   })
   .refine(
     (input) =>
@@ -185,7 +219,8 @@ export const UpdateSavedSearchInputSchema = z
       input.keywords !== undefined ||
       input.unifiedFilters !== undefined ||
       input.marketplaces !== undefined ||
-      input.sortOrder !== undefined,
+      input.sortOrder !== undefined ||
+      input.visualMatchConfig !== undefined,
     { message: 'Provide at least one field to update' },
   );
 
@@ -294,6 +329,101 @@ export const FACEBOOK_COOLDOWN_PROFILES: Record<
   fast: { label: 'Fast (1–2.5s)', minMs: 1_000, maxMs: 2_500 },
 };
 
+export const ReferenceImageSchema = z.object({
+  id: z.string().min(1),
+  filename: z.string().min(1),
+  relativePath: z.string().min(1),
+  isSwatch: z.boolean(),
+  masked: z.boolean().default(false),
+  sha256: z.string().optional(),
+});
+
+export type ReferenceImage = z.infer<typeof ReferenceImageSchema>;
+
+export const ReferenceTargetSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  kind: z.enum(['directory', 'file']),
+  imageCount: z.number().int().nonnegative(),
+  swatchCount: z.number().int().nonnegative(),
+  images: z.array(ReferenceImageSchema),
+});
+
+export type ReferenceTarget = z.infer<typeof ReferenceTargetSchema>;
+
+export const VisionSidecarStatusValueSchema = z.enum([
+  'ready',
+  'idle',
+  'not_installed',
+  'starting',
+  'error',
+]);
+
+export type VisionSidecarStatusValue = z.infer<typeof VisionSidecarStatusValueSchema>;
+
+export const VisionSidecarStatusSchema = z.object({
+  status: VisionSidecarStatusValueSchema,
+  gpuName: z.string().nullable().default(null),
+  cudaAvailable: z.boolean().default(false),
+  modelsLoaded: z.boolean().default(false),
+  idleTimeoutMinutes: z.number().int().min(1).max(240).default(15),
+  indexImageCount: z.number().int().nonnegative().default(0),
+  indexTargetCount: z.number().int().nonnegative().default(0),
+  pipelineVersion: z.string().nullable().default(null),
+  errorMessage: z.string().nullable().default(null),
+});
+
+export type VisionSidecarStatus = z.infer<typeof VisionSidecarStatusSchema>;
+
+export const VisionSidecarHealthResponseSchema = VisionSidecarStatusSchema;
+export type VisionSidecarHealthResponse = VisionSidecarStatus;
+
+export const VisualIndexedImageStatusSchema = z.object({
+  id: z.string(),
+  relativePath: z.string(),
+  isSwatch: z.boolean(),
+  masked: z.boolean(),
+});
+
+export const VisualIndexedTargetSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  imageCount: z.number().int().nonnegative(),
+  swatchCount: z.number().int().nonnegative(),
+  images: z.array(VisualIndexedImageStatusSchema),
+});
+
+export const VisualIndexSummarySchema = z.object({
+  totalImages: z.number().int().nonnegative(),
+  indexedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  removedCount: z.number().int().nonnegative(),
+  elapsedMs: z.number().int().nonnegative(),
+  targets: z.array(VisualIndexedTargetSummarySchema).optional(),
+});
+
+export type VisualIndexSummary = z.infer<typeof VisualIndexSummarySchema>;
+
+export const VisualIndexRebuildResponseSchema = z.object({
+  ok: z.boolean(),
+  status: VisionSidecarStatusSchema,
+  result: VisualIndexSummarySchema.nullable(),
+});
+
+export type VisualIndexRebuildResponse = z.infer<typeof VisualIndexRebuildResponseSchema>;
+
+export const VisualTargetsResponseSchema = z.object({
+  referenceImagesDir: z.string().nullable(),
+  resolvedReferenceImagesDir: z.string(),
+  exists: z.boolean(),
+  targets: z.array(ReferenceTargetSchema),
+  activeReferenceTargetIds: z.array(z.string().min(1)).nullable(),
+  indexResult: VisualIndexSummarySchema.nullable().optional(),
+  sidecarStatus: VisionSidecarStatusSchema.optional(),
+});
+
+export type VisualTargetsResponse = z.infer<typeof VisualTargetsResponseSchema>;
+
 export const AppSettingsSchema = z.object({
   browserChannel: BrowserChannelSchema,
   homePostalCode: z.string().trim().nullable(),
@@ -303,6 +433,10 @@ export const AppSettingsSchema = z.object({
   facebookCityHubs: z.array(FacebookCityHubSchema),
   facebookCooldownProfile: FacebookCooldownProfileSchema.default('conservative'),
   retrySettings: MarketplaceRetrySettingsSchema.default(createDefaultMarketplaceRetrySettings),
+  referenceImagesDir: z.string().trim().nullable().default(null),
+  activeReferenceTargetIds: z.array(z.string().min(1)).nullable().default(null),
+  visualSidecarIdleTimeoutMinutes: z.number().int().min(1).max(240).default(15),
+  defaultVisualMatchThreshold: z.number().min(0.3).max(0.95).default(0.65),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
@@ -317,6 +451,10 @@ export function createDefaultAppSettings(): AppSettings {
     facebookCityHubs: createDefaultFacebookCityHubs(),
     facebookCooldownProfile: 'conservative',
     retrySettings: createDefaultMarketplaceRetrySettings(),
+    referenceImagesDir: null,
+    activeReferenceTargetIds: null,
+    visualSidecarIdleTimeoutMinutes: 15,
+    defaultVisualMatchThreshold: 0.65,
   };
 }
 
@@ -362,26 +500,62 @@ export const UpdateSettingsInputSchema = z.object({
 
 export type UpdateSettingsInput = z.infer<typeof UpdateSettingsInputSchema>;
 
+export const SearchVisualMatchRequestSchema = z.object({
+  enabled: z.boolean(),
+  referenceTargetIds: z.array(z.string().min(1)).nullable().optional(),
+});
+
+export type SearchVisualMatchRequest = z.infer<typeof SearchVisualMatchRequestSchema>;
+
 export const SearchRequestSchema = z.object({
   keywords: z.string().trim().min(1, 'Enter search keywords'),
   unifiedFilters: UnifiedFilterSchema,
   marketplaces: z.array(MarketplaceIdSchema).min(1, 'Select at least one Marketplace'),
   sortOrder: SortOrderSchema.default('relevance'),
   refresh: z.boolean().optional(),
+  visualMatch: SearchVisualMatchRequestSchema.optional(),
 });
 
 export type SearchRequest = z.infer<typeof SearchRequestSchema>;
 
-export const LoadMoreRequestSchema = z.object({
+export const VisualMatchSyncOptionsSchema = z.object({
+  visualMatchEnabled: z.boolean().optional(),
+  referenceTargetIds: z.array(z.string().min(1)).nullable().optional(),
+});
+
+export type VisualMatchSyncOptions = z.infer<typeof VisualMatchSyncOptionsSchema>;
+
+export const LoadMoreRequestSchema = VisualMatchSyncOptionsSchema.extend({
   marketplace: MarketplaceIdSchema.optional(),
 });
 
 export type LoadMoreRequest = z.infer<typeof LoadMoreRequestSchema>;
 
+export const RetryMarketplaceRequestSchema = VisualMatchSyncOptionsSchema;
+
+export type RetryMarketplaceRequest = z.infer<typeof RetryMarketplaceRequestSchema>;
+
+export const RescoreRequestSchema = z.object({
+  referenceTargetIds: z.array(z.string().min(1)).nullable().optional(),
+});
+
+export type RescoreRequest = z.infer<typeof RescoreRequestSchema>;
+
+export const RescoreResponseSchema = z.object({
+  searchRunId: z.string().min(1),
+  listings: z.array(ListingSchema),
+  cacheHits: z.number().int().min(0),
+  cacheMisses: z.number().int().min(0),
+  visualStatus: VisualStatusNoticeSchema.optional(),
+});
+
+export type RescoreResponse = z.infer<typeof RescoreResponseSchema>;
+
 export const SearchRunStartedEventSchema = z.object({
   searchRunId: z.string().min(1),
   diagnostics: z.record(MarketplaceIdSchema, TranslationDiagnosticSchema),
   statuses: z.record(MarketplaceIdSchema, MarketplaceStatusSchema),
+  visualStatus: VisualStatusNoticeSchema.optional(),
 });
 
 export type SearchRunStartedEvent = z.infer<typeof SearchRunStartedEventSchema>;
@@ -399,6 +573,7 @@ export const ListingsBatchEventSchema = z.object({
   cityHub: z.string().optional(),
   listings: z.array(ListingSchema),
   hasMore: z.boolean(),
+  visualStatus: VisualStatusNoticeSchema.optional(),
 });
 
 export type ListingsBatchEvent = z.infer<typeof ListingsBatchEventSchema>;
@@ -406,6 +581,7 @@ export type ListingsBatchEvent = z.infer<typeof ListingsBatchEventSchema>;
 export const RunCompleteEventSchema = z.object({
   searchRunId: z.string().min(1),
   statuses: z.record(MarketplaceIdSchema, MarketplaceStatusSchema),
+  visualStatus: VisualStatusNoticeSchema.optional(),
 });
 
 export type RunCompleteEvent = z.infer<typeof RunCompleteEventSchema>;

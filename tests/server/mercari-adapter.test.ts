@@ -2,21 +2,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, type AppInstance } from '../../src/server/app.ts';
+import { createMercariAdapter, type MercariCursor } from '../../src/server/adapters/mercari.ts';
+import type { AdapterExecutionContext } from '../../src/server/adapters/types.ts';
+import { type AppInstance, createApp } from '../../src/server/app.ts';
 import {
-  BrowserSessionManager,
   type BrowserContextHandle,
   type BrowserPageHandle,
   type BrowserResponseHandle,
+  BrowserSessionManager,
   type BrowserTransport,
 } from '../../src/server/browser-session-manager.ts';
-import { createMercariAdapter, type MercariCursor } from '../../src/server/adapters/mercari.ts';
 import {
   createDefaultAppSettings,
   createDefaultUnifiedFilter,
   type Listing,
 } from '../../src/shared/index.ts';
-import type { AdapterExecutionContext } from '../../src/server/adapters/types.ts';
 
 function makeContext(overrides: Partial<AdapterExecutionContext> = {}): AdapterExecutionContext {
   return {
@@ -465,6 +465,7 @@ describe('MercariAdapter', () => {
       bidCount: null,
       buyNowPrice: null,
       thumbnailUrl: 'https://u-mercari-images.mercdn.net/photos/m1001_thumb.jpg',
+      photoUrls: ['https://u-mercari-images.mercdn.net/photos/m1001.jpg'],
       conditionLabel: 'Good',
       locationLabel: null,
       listedAt: new Date(1763790000 * 1000).toISOString(),
@@ -1036,6 +1037,112 @@ describe('MercariAdapter', () => {
     expect(res.runStatus).toBe('parse_error');
     expect(res.errorMessage).toContain('BAD_USER_INPUT');
     expect(res.errorMessage).toContain('Invalid sort parameter');
+    await bsm.shutdown();
+  });
+
+  it('populates photoUrls from up to 4 search-grid photos (photos + thumbnails), deduplicated, while preserving thumbnailUrl', async () => {
+    const scripted = createScriptedMercariTransport({
+      initialFacetResponse: {
+        status: 200,
+        body: {
+          data: {
+            search: {
+              itemsList: [
+                {
+                  id: 'm1',
+                  name: 'Mercari multi-photo',
+                  price: 4200,
+                  status: 'on_sale',
+                  photos: [
+                    {
+                      thumbnail: 'https://u-mercari-images.mercdn.net/photos/m1_1_thumb.jpg',
+                      imageUrl: 'https://u-mercari-images.mercdn.net/photos/m1_1.jpg',
+                    },
+                    {
+                      thumbnail: 'https://u-mercari-images.mercdn.net/photos/m1_2_thumb.jpg',
+                      imageUrl: null,
+                    },
+                    {
+                      thumbnail: 'https://u-mercari-images.mercdn.net/photos/m1_1.jpg',
+                      imageUrl: 'https://u-mercari-images.mercdn.net/photos/m1_1.jpg',
+                    },
+                    {
+                      imageUrl: 'https://u-mercari-images.mercdn.net/photos/m1_3.jpg',
+                    },
+                    {
+                      imageUrl: 'https://u-mercari-images.mercdn.net/photos/m1_4.jpg',
+                    },
+                    {
+                      imageUrl: 'https://u-mercari-images.mercdn.net/photos/m1_5.jpg',
+                    },
+                  ],
+                  thumbnails: ['https://u-mercari-images.mercdn.net/photos/m1_extra.jpg'],
+                },
+                {
+                  id: 'm2',
+                  name: 'Mercari thumbnails fallback',
+                  price: 2500,
+                  status: 'on_sale',
+                  thumbnails: [
+                    'https://u-mercari-images.mercdn.net/photos/m2_1.jpg',
+                    'https://u-mercari-images.mercdn.net/photos/m2_2.jpg',
+                    'https://u-mercari-images.mercdn.net/photos/m2_1.jpg',
+                  ],
+                },
+                {
+                  id: 'm3',
+                  name: 'Mercari no photos',
+                  price: 1500,
+                  status: 'on_sale',
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+
+    const bsm = new BrowserSessionManager({
+      dataDir: createTempDir(),
+      getBrowserChannel: () => 'chrome',
+      transport: scripted.transport,
+    });
+    const adapter = createMercariAdapter({ browserSessionManager: bsm });
+    const filters = createDefaultUnifiedFilter();
+    const translation = adapter.translateFilters('jacket', filters, 'relevance', makeContext());
+
+    const res = await adapter.executeInitial({
+      keywords: 'jacket',
+      unifiedFilters: filters,
+      sortOrder: 'relevance',
+      translation,
+      context: makeContext(),
+    });
+
+    expect(res.runStatus).toBe('success');
+    expect(res.listings).toHaveLength(3);
+
+    expect(res.listings[0]!.thumbnailUrl).toBe(
+      'https://u-mercari-images.mercdn.net/photos/m1_1_thumb.jpg',
+    );
+    expect(res.listings[0]!.photoUrls).toEqual([
+      'https://u-mercari-images.mercdn.net/photos/m1_1.jpg',
+      'https://u-mercari-images.mercdn.net/photos/m1_2_thumb.jpg',
+      'https://u-mercari-images.mercdn.net/photos/m1_3.jpg',
+      'https://u-mercari-images.mercdn.net/photos/m1_4.jpg',
+    ]);
+
+    expect(res.listings[1]!.thumbnailUrl).toBe(
+      'https://u-mercari-images.mercdn.net/photos/m2_1.jpg',
+    );
+    expect(res.listings[1]!.photoUrls).toEqual([
+      'https://u-mercari-images.mercdn.net/photos/m2_1.jpg',
+      'https://u-mercari-images.mercdn.net/photos/m2_2.jpg',
+    ]);
+
+    expect(res.listings[2]!.thumbnailUrl).toBeNull();
+    expect(res.listings[2]!.photoUrls).toBeUndefined();
+
     await bsm.shutdown();
   });
 });

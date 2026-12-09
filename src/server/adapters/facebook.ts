@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import {
-  DEFAULT_FACEBOOK_CITY_HUBS,
-  FACEBOOK_COOLDOWN_PROFILES,
-  ListingSchema,
   type AppSettings,
   type ConditionTier,
+  DEFAULT_FACEBOOK_CITY_HUBS,
+  FACEBOOK_COOLDOWN_PROFILES,
   type FacebookCityHub,
   type FacebookCooldownProfile,
   type Listing,
+  ListingSchema,
   type MarketplaceId,
   type MarketplaceRunStatus,
   type ShippingType,
@@ -21,15 +21,6 @@ import type {
   BrowserSessionManager,
 } from '../browser-session-manager.ts';
 import { applyPostFilters } from './post-filter.ts';
-import {
-  createTimeoutRace,
-  defaultSleep,
-  formatRetryFailureMessage,
-  formatRetrySuccessNotice,
-  isRetryableRunStatus,
-  isTimeoutError,
-  summarizeUpstreamError,
-} from './utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -40,6 +31,16 @@ import type {
   MarketplaceAdapter,
   SleepFn,
 } from './types.ts';
+import {
+  collectPhotoUrls,
+  createTimeoutRace,
+  defaultSleep,
+  formatRetryFailureMessage,
+  formatRetrySuccessNotice,
+  isRetryableRunStatus,
+  isTimeoutError,
+  summarizeUpstreamError,
+} from './utils.ts';
 
 export const FACEBOOK_TIMEOUT_MS = 20_000;
 export const FACEBOOK_MIN_COOLDOWN_MS = 3_000;
@@ -470,6 +471,8 @@ function normalizeFacebookEdge(
   const city = item.location?.reverse_geocode?.city?.trim() ?? '';
   const state = item.location?.reverse_geocode?.state?.trim() ?? '';
   const locationLabel = [city, state].filter(Boolean).join(', ') || null;
+  const thumbnailUrl = item.primary_listing_photo?.image?.uri ?? null;
+  const photoUrls = collectPhotoUrls([thumbnailUrl]);
 
   const candidate: Listing = {
     marketplace: 'facebook',
@@ -482,7 +485,8 @@ function normalizeFacebookEdge(
     listingFormat: 'fixed_price',
     bidCount: null,
     buyNowPrice: null,
-    thumbnailUrl: item.primary_listing_photo?.image?.uri ?? null,
+    thumbnailUrl,
+    ...(photoUrls ? { photoUrls } : {}),
     conditionLabel: item.condition ?? null,
     locationLabel,
     listedAt,

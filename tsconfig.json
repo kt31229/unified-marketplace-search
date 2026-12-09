@@ -15,5 +15,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src", "tests", "scripts/live-smoke.ts", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "tests", "scripts/live-smoke.ts", "scripts/vision-eval.ts", "vite.config.ts", "vitest.config.ts"]
 }

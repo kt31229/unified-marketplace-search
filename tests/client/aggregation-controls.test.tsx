@@ -315,7 +315,7 @@ describe('Scroll-safe merge pill, gold New badges, and post-run controls', () =>
     expect(within(screen.getByTestId('listing-grid')).queryByText('New')).not.toBeInTheDocument();
   });
 
-  it('toggles Include known shipping in price sort and queried Marketplace visibility with zero network calls, and triggers targeted single-Marketplace fetch when activating an unqueried Marketplace', async () => {
+  it('toggles queried Marketplace visibility with zero network calls, omits the shipping price-sort checkbox, and triggers targeted single-Marketplace fetch when activating an unqueried Marketplace', async () => {
     const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -483,17 +483,10 @@ describe('Scroll-safe merge pill, gold New badges, and post-run controls', () =>
 
     const callsBeforeClientToggles = calls.length;
 
-    // Toggle "Include known shipping in price sort" -> 0 network calls, reorders by total (45, 48.49, 55)
-    const shipToggle = screen.getByRole('checkbox', {
-      name: /Include known shipping in price sort/i,
-    });
-    await userEvent.click(shipToggle);
-    expect(shipToggle).toBeChecked();
-    expect(getRenderedTitles()).toEqual([
-      'eBay Base 45 Free',
-      'Poshmark Base 42 Ship 6.49',
-      'eBay Base 40 Ship 15',
-    ]);
+    // "Include known shipping in price sort" checkbox is omitted from the toolbar
+    expect(
+      screen.queryByRole('checkbox', { name: /Include known shipping in price sort/i }),
+    ).not.toBeInTheDocument();
     expect(calls.length).toBe(callsBeforeClientToggles);
 
     // Toggle visibility of already-queried eBay off -> 0 network calls, hides eBay cards
@@ -526,9 +519,9 @@ describe('Scroll-safe merge pill, gold New badges, and post-run controls', () =>
     expect(mercariPostBtn).toHaveAttribute('aria-pressed', 'true');
     expect(getRenderedTitles()).toEqual([
       'Mercari Base 38 Unknown Ship',
-      'eBay Base 45 Free',
-      'Poshmark Base 42 Ship 6.49',
       'eBay Base 40 Ship 15',
+      'Poshmark Base 42 Ship 6.49',
+      'eBay Base 45 Free',
     ]);
   });
 

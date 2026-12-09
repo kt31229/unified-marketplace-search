@@ -1,24 +1,54 @@
-import { useEffect, useRef, useState } from 'react';
 import {
-  MARKETPLACE_IDS,
-  MARKETPLACE_LABELS,
-  sortListings,
-  validateSearchDraft,
+  type CSSProperties,
+  type FocusEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
+import {
   type BrowserMarketplaceId,
+  type ClientSortMode,
+  isVisualMatchAtOrAboveThreshold,
   type Listing,
   type ListingsBatchEvent,
+  MARKETPLACE_IDS,
+  MARKETPLACE_LABELS,
   type MarketplaceId,
   type MarketplaceStatus,
   type MarketplaceStatusEvent,
+  type RescoreResponse,
   type RunCompleteEvent,
   type SearchRunStartedEvent,
   type SortOrder,
+  sortListingsForDisplay,
   type UnifiedFilter,
+  type VisualStatusNotice,
+  type VisualTargetsResponse,
+  validateSearchDraft,
 } from '../../shared/index.ts';
 import { readSseStream } from '../lib/sse.ts';
 import { ListingGrid } from './ListingGrid.tsx';
 import type { FetchLike } from './SettingsView.tsx';
 import { StatusStrip } from './StatusStrip.tsx';
+
+function clampThresholdPercent(ratio: number): number {
+  return Math.min(95, Math.max(30, Math.round(ratio * 100)));
+}
+
+function defaultVisualDisplaySort(fetchSortOrder: SortOrder): ClientSortMode {
+  return fetchSortOrder === 'newest' ? 'visual_match_newest' : 'visual_match';
+}
+
+function supportsAnchorPositioning(): boolean {
+  return (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('position-area', 'block-end')
+  );
+}
 
 const FORGIVING_SCROLL_ZONE_PX = 450;
 
@@ -32,6 +62,8 @@ export interface TriggeredSearchRequest {
   unifiedFilters: UnifiedFilter;
   marketplaces: MarketplaceId[];
   sortOrder: SortOrder;
+  visualMatchEnabled?: boolean;
+  referenceTargetIds?: string[] | null;
 }
 
 export interface SearchViewProps {
@@ -43,6 +75,12 @@ export interface SearchViewProps {
   onEnabledMarketplacesChange: (marketplaces: MarketplaceId[]) => void;
   sortOrder: SortOrder;
   onSortOrderChange: (sortOrder: SortOrder) => void;
+  visualMatchEnabled?: boolean;
+  onVisualMatchEnabledChange?: (enabled: boolean) => void;
+  activeReferenceTargetIds?: string[] | null;
+  visualMatchThreshold?: number;
+  onVisualMatchThresholdChange?: (threshold: number) => void;
+  defaultVisualMatchThreshold?: number;
   pendingRunRequest: TriggeredSearchRequest | null;
   watchlistedKeys?: ReadonlySet<string>;
   onToggleWatchlist?: (listing: Listing) => void;
@@ -57,6 +95,12 @@ export function SearchView({
   onEnabledMarketplacesChange,
   sortOrder,
   onSortOrderChange,
+  visualMatchEnabled = false,
+  onVisualMatchEnabledChange,
+  activeReferenceTargetIds,
+  visualMatchThreshold,
+  onVisualMatchThresholdChange,
+  defaultVisualMatchThreshold = 0.65,
   pendingRunRequest,
   watchlistedKeys,
   onToggleWatchlist,
@@ -74,13 +118,166 @@ export function SearchView({
   const [pendingBuffer, setPendingBuffer] = useState<Listing[]>([]);
   const [newListingKeys, setNewListingKeys] = useState<Set<string>>(() => new Set());
   const [hasMoreByMp, setHasMoreByMp] = useState<Partial<Record<MarketplaceId, boolean>>>({});
-  const [includeKnownShippingInPriceSort, setIncludeKnownShippingInPriceSort] = useState(false);
   const [visibleMarketplaces, setVisibleMarketplaces] = useState<Record<MarketplaceId, boolean>>({
     ebay: true,
     poshmark: true,
     mercari: true,
     facebook: true,
   });
+  const [visualMatchArmedForRun, setVisualMatchArmedForRun] = useState(false);
+  const [clientSortMode, setClientSortMode] = useState<ClientSortMode>(sortOrder);
+  const [localVisualThresholdPct, setLocalVisualThresholdPct] = useState(() =>
+    clampThresholdPercent(defaultVisualMatchThreshold),
+  );
+  const [visualStatusNotice, setVisualStatusNotice] = useState<VisualStatusNotice | null>(null);
+  const hasAdjustedThresholdRef = useRef(false);
+  const [visualPopoverOpen, setVisualPopoverOpen] = useState(false);
+  const [isRescoring, setIsRescoring] = useState(false);
+  const [visualTargetSummary, setVisualTargetSummary] = useState<string>('All Reference Targets');
+  const visualPopoverId = useId();
+  const visualTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const visualPopoverRef = useRef<HTMLDivElement | null>(null);
+  const visualCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasInitializedVisualSortRef = useRef(false);
+  const rescoreAbortRef = useRef<AbortController | null>(null);
+  const visualMatchEnabledRef = useRef(visualMatchEnabled);
+  visualMatchEnabledRef.current = visualMatchEnabled;
+
+  const refreshVisualTargetSummary = useCallback(() => {
+    fetchImpl('/api/visual/targets')
+      .then(async (res) => {
+        if (!res.ok) {
+          return null;
+        }
+        return (await res.json()) as Partial<VisualTargetsResponse>;
+      })
+      .then((json) => {
+        if (!json || !Array.isArray(json.targets)) {
+          return;
+        }
+        const total = json.targets.length;
+        if (total === 0) {
+          setVisualTargetSummary('No Reference Targets found');
+          return;
+        }
+        const activeIds =
+          activeReferenceTargetIds !== undefined
+            ? activeReferenceTargetIds
+            : (json.activeReferenceTargetIds ?? null);
+        if (!activeIds) {
+          setVisualTargetSummary(`All Reference Targets (${total})`);
+          return;
+        }
+        const activeSet = new Set(activeIds);
+        const selectedCount = json.targets.filter((t) => activeSet.has(t.id)).length;
+        setVisualTargetSummary(`${selectedCount} of ${total} Reference Targets selected`);
+      })
+      .catch(() => undefined);
+  }, [fetchImpl, activeReferenceTargetIds]);
+
+  const clearVisualCloseTimer = useCallback(() => {
+    if (visualCloseTimerRef.current) {
+      clearTimeout(visualCloseTimerRef.current);
+      visualCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const openVisualPopover = useCallback(() => {
+    if (!visualMatchEnabledRef.current) {
+      return;
+    }
+    clearVisualCloseTimer();
+    refreshVisualTargetSummary();
+    setVisualPopoverOpen(true);
+  }, [clearVisualCloseTimer, refreshVisualTargetSummary]);
+
+  const scheduleCloseVisualPopover = useCallback(() => {
+    clearVisualCloseTimer();
+    visualCloseTimerRef.current = setTimeout(() => {
+      visualCloseTimerRef.current = null;
+      setVisualPopoverOpen(false);
+    }, 150);
+  }, [clearVisualCloseTimer]);
+
+  const resetVisualPopoverAndAbortRescore = useCallback(() => {
+    clearVisualCloseTimer();
+    setVisualPopoverOpen(false);
+    rescoreAbortRef.current?.abort();
+    rescoreAbortRef.current = null;
+    setIsRescoring(false);
+  }, [clearVisualCloseTimer]);
+
+  useEffect(() => {
+    return () => {
+      clearVisualCloseTimer();
+      rescoreAbortRef.current?.abort();
+    };
+  }, [clearVisualCloseTimer]);
+
+  useEffect(() => {
+    if (!visualMatchEnabled) {
+      resetVisualPopoverAndAbortRescore();
+    }
+  }, [visualMatchEnabled, resetVisualPopoverAndAbortRescore]);
+
+  const syncVisualPopoverFallbackPosition = useCallback(() => {
+    const trigger = visualTriggerRef.current;
+    const popover = visualPopoverRef.current;
+    if (!trigger || !popover || supportsAnchorPositioning()) {
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const popoverWidth = popover.offsetWidth || 210;
+    popover.style.top = `${rect.bottom + 6}px`;
+    popover.style.left = `${Math.max(8, Math.min(rect.right - popoverWidth, window.innerWidth - popoverWidth - 8))}px`;
+  }, []);
+
+  useEffect(() => {
+    refreshVisualTargetSummary();
+  }, [refreshVisualTargetSummary]);
+
+  useEffect(() => {
+    const el = visualPopoverRef.current as
+      | (HTMLDivElement & {
+          showPopover?: () => void;
+          hidePopover?: () => void;
+        })
+      | null;
+    if (!el) {
+      return;
+    }
+    if (visualMatchEnabled && visualPopoverOpen) {
+      syncVisualPopoverFallbackPosition();
+      if (typeof el.showPopover === 'function') {
+        try {
+          if (!el.matches(':popover-open')) {
+            el.showPopover();
+          }
+        } catch {
+          // Ignore in constrained environments
+        }
+      }
+    } else if (typeof el.hidePopover === 'function') {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover();
+        }
+      } catch {
+        // Ignore if already closed
+      }
+    }
+  }, [visualMatchEnabled, visualPopoverOpen, syncVisualPopoverFallbackPosition]);
+
+  useEffect(() => {
+    if (!hasAdjustedThresholdRef.current && visualMatchThreshold === undefined) {
+      setLocalVisualThresholdPct(clampThresholdPercent(defaultVisualMatchThreshold));
+    }
+  }, [defaultVisualMatchThreshold, visualMatchThreshold]);
+
+  const visualThresholdPct =
+    visualMatchThreshold !== undefined
+      ? clampThresholdPercent(visualMatchThreshold)
+      : localVisualThresholdPct;
 
   const activeAbortRef = useRef<AbortController | null>(null);
   const bufferLatchedRef = useRef(false);
@@ -168,6 +365,9 @@ export function SearchView({
       const payload = data as SearchRunStartedEvent;
       setSearchRunId(payload.searchRunId);
       setStatuses(payload.statuses);
+      if (payload.visualStatus) {
+        setVisualStatusNotice(payload.visualStatus);
+      }
       listingPagesRef.current = [[]];
       pendingBufferRef.current = [];
       bufferLatchedRef.current = false;
@@ -196,6 +396,9 @@ export function SearchView({
 
     if (event === 'listings_batch') {
       const payload = data as ListingsBatchEvent;
+      if (payload.visualStatus) {
+        setVisualStatusNotice(payload.visualStatus);
+      }
       setHasMoreByMp((prev) => ({
         ...prev,
         [payload.marketplace]: payload.hasMore,
@@ -236,6 +439,9 @@ export function SearchView({
     if (event === 'run_complete') {
       const payload = data as RunCompleteEvent;
       setStatuses((prev) => ({ ...prev, ...payload.statuses }));
+      if (payload.visualStatus) {
+        setVisualStatusNotice(payload.visualStatus);
+      }
     }
   };
 
@@ -264,8 +470,23 @@ export function SearchView({
       return;
     }
 
+    const effectiveVisualMatchEnabled = override?.visualMatchEnabled ?? visualMatchEnabled;
+    const effectiveTargetIds =
+      override?.referenceTargetIds !== undefined
+        ? override.referenceTargetIds
+        : activeReferenceTargetIds;
+
     setValidationError(null);
     setSessionNotice(null);
+    setVisualStatusNotice(null);
+    rescoreAbortRef.current?.abort();
+    rescoreAbortRef.current = null;
+    setIsRescoring(false);
+    hasInitializedVisualSortRef.current = effectiveVisualMatchEnabled;
+    setVisualMatchArmedForRun(effectiveVisualMatchEnabled);
+    setClientSortMode(
+      effectiveVisualMatchEnabled ? defaultVisualDisplaySort(params.sortOrder) : params.sortOrder,
+    );
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -282,6 +503,16 @@ export function SearchView({
           marketplaces: params.marketplaces,
           sortOrder: params.sortOrder,
           refresh,
+          ...(effectiveVisualMatchEnabled
+            ? {
+                visualMatch: {
+                  enabled: true,
+                  ...(Array.isArray(effectiveTargetIds)
+                    ? { referenceTargetIds: effectiveTargetIds }
+                    : {}),
+                },
+              }
+            : {}),
         }),
       });
 
@@ -314,6 +545,19 @@ export function SearchView({
   });
 
   const isLoadingMore = loadingMoreTarget !== null;
+  const isSearchInProgress = isStreaming || isLoadingMore || retryingMarketplace !== null;
+
+  const buildVisualSyncPayload = () => {
+    if (!visualMatchEnabled && !visualMatchArmedForRun) {
+      return {};
+    }
+    return {
+      visualMatchEnabled,
+      ...(visualMatchEnabled && activeReferenceTargetIds !== undefined
+        ? { referenceTargetIds: activeReferenceTargetIds }
+        : {}),
+    };
+  };
 
   const handleLoadMore = async (marketplace?: MarketplaceId) => {
     if (!searchRunId || loadingMoreTarget !== null) {
@@ -333,7 +577,10 @@ export function SearchView({
       const response = await fetchImpl(`/api/searches/${searchRunId}/load-more`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(marketplace ? { marketplace } : {}),
+        body: JSON.stringify({
+          ...(marketplace ? { marketplace } : {}),
+          ...buildVisualSyncPayload(),
+        }),
       });
       if (!response.ok) {
         const errJson = (await response.json().catch(() => ({}))) as { error?: string };
@@ -363,6 +610,88 @@ export function SearchView({
     }
   };
 
+  const handleRescoreLoadedListings = async (options?: { forceEnabled?: boolean }) => {
+    const effectiveEnabled = options?.forceEnabled ?? visualMatchEnabled;
+    if (
+      !effectiveEnabled ||
+      !searchRunId ||
+      allListings.length === 0 ||
+      isRescoring ||
+      isSearchInProgress
+    ) {
+      return;
+    }
+    rescoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    rescoreAbortRef.current = controller;
+    setIsRescoring(true);
+    setValidationError(null);
+    try {
+      const response = await fetchImpl(`/api/searches/${searchRunId}/rescore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify(
+          activeReferenceTargetIds !== undefined
+            ? { referenceTargetIds: activeReferenceTargetIds }
+            : {},
+        ),
+      });
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (!response.ok) {
+        const errJson = (await response.json().catch(() => ({}))) as { error?: string };
+        if (controller.signal.aborted) {
+          return;
+        }
+        setValidationError(errJson.error ?? `Re-score failed (${response.status}).`);
+        return;
+      }
+      const json = (await response.json()) as RescoreResponse;
+      if (controller.signal.aborted) {
+        return;
+      }
+      const updatedByKey = new Map(json.listings.map((item) => [listingKey(item), item]));
+      setListingPages((prev) =>
+        prev.map((page) => page.map((item) => updatedByKey.get(listingKey(item)) ?? item)),
+      );
+      setPendingBuffer((prev) => prev.map((item) => updatedByKey.get(listingKey(item)) ?? item));
+      setVisualMatchArmedForRun(true);
+      if (!hasInitializedVisualSortRef.current) {
+        hasInitializedVisualSortRef.current = true;
+        setClientSortMode(defaultVisualDisplaySort(sortOrder));
+      }
+      setVisualStatusNotice(json.visualStatus ?? null);
+      setVisualPopoverOpen(false);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        setValidationError(error instanceof Error ? error.message : 'Re-score failed.');
+      }
+    } finally {
+      if (rescoreAbortRef.current === controller) {
+        rescoreAbortRef.current = null;
+        setIsRescoring(false);
+      }
+    }
+  };
+
+  const handleVisualMatchToggle = () => {
+    const nextEnabled = !visualMatchEnabled;
+    onVisualMatchEnabledChange?.(nextEnabled);
+    if (!nextEnabled) {
+      resetVisualPopoverAndAbortRescore();
+      return;
+    }
+    if (searchRunId && !hasInitializedVisualSortRef.current) {
+      hasInitializedVisualSortRef.current = true;
+      setClientSortMode(defaultVisualDisplaySort(sortOrder));
+    }
+    if (searchRunId && allListings.length > 0 && !isSearchInProgress && !isRescoring) {
+      void handleRescoreLoadedListings({ forceEnabled: true });
+    }
+  };
+
   const handleRetryMarketplace = async (mp: MarketplaceId) => {
     if (!searchRunId) {
       return;
@@ -374,8 +703,16 @@ export function SearchView({
       onEnabledMarketplacesChange([...enabledMarketplaces, mp]);
     }
     try {
+      const syncPayload = buildVisualSyncPayload();
+      const hasSyncPayload = Object.keys(syncPayload).length > 0;
       const response = await fetchImpl(`/api/searches/${searchRunId}/retry/${mp}`, {
         method: 'POST',
+        ...(hasSyncPayload
+          ? {
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(syncPayload),
+            }
+          : {}),
       });
       if (!response.ok) {
         const errJson = (await response.json().catch(() => ({}))) as { error?: string };
@@ -451,24 +788,35 @@ export function SearchView({
     countsByMarketplace[item.marketplace] += 1;
   }
 
+  const hasAnyVisualMatch = allListings.some((item) => Boolean(item.visualMatch));
+  const showVisualControls = visualMatchEnabled && (visualMatchArmedForRun || hasAnyVisualMatch);
+  const activeSortMode: ClientSortMode = showVisualControls ? clientSortMode : sortOrder;
+  const visibleListings = allListings.filter((item) => visibleMarketplaces[item.marketplace]);
+
+  const visualThresholdRatio = visualThresholdPct / 100;
   const sortedListings =
-    sortOrder === 'relevance' || sortOrder === 'newest'
+    activeSortMode === 'relevance' || activeSortMode === 'newest'
       ? listingPages.flatMap((page) =>
-          sortListings(
+          sortListingsForDisplay(
             page.filter((item) => visibleMarketplaces[item.marketplace]),
-            sortOrder,
-            { includeKnownShippingInPriceSort },
+            activeSortMode,
           ),
         )
-      : sortListings(
-          allListings.filter((item) => visibleMarketplaces[item.marketplace]),
-          sortOrder,
-          { includeKnownShippingInPriceSort },
-        );
+      : sortListingsForDisplay(visibleListings, activeSortMode, {
+          visualMatchThreshold: visualThresholdRatio,
+        });
+  const highlightedVisualMatchCount = visibleListings.filter(
+    (item) =>
+      item.visualMatch &&
+      isVisualMatchAtOrAboveThreshold(item.visualMatch.score, visualThresholdRatio),
+  ).length;
   const hasAnyMore = Object.values(hasMoreByMp).some(Boolean);
 
   const handleSortOrderChange = (nextSortOrder: SortOrder) => {
     onSortOrderChange(nextSortOrder);
+    if (!visualMatchEnabled) {
+      setClientSortMode(nextSortOrder);
+    }
     if (searchRunId !== null && keywords.trim().length > 0 && enabledMarketplaces.length > 0) {
       void runSearch(false, {
         keywords,
@@ -532,26 +880,119 @@ export function SearchView({
           </button>
         </form>
 
-        <div
-          className="flex flex-wrap items-center gap-2"
-          role="group"
-          aria-label="Target Marketplaces"
-        >
-          <span className="text-xs font-semibold text-slate-600">Marketplaces:</span>
-          {MARKETPLACE_IDS.map((mp) => {
-            const active = enabledMarketplaces.includes(mp);
-            return (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label="Target Marketplaces"
+          >
+            <span className="text-xs font-semibold text-slate-600">Marketplaces:</span>
+            {MARKETPLACE_IDS.map((mp) => {
+              const active = enabledMarketplaces.includes(mp);
+              return (
+                <button
+                  key={mp}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleMarketplace(mp)}
+                  className="mp-arm-btn"
+                >
+                  {MARKETPLACE_LABELS[mp]}
+                </button>
+              );
+            })}
+          </div>
+
+          <span
+            className="relative inline-flex items-center"
+            onMouseEnter={openVisualPopover}
+            onMouseLeave={scheduleCloseVisualPopover}
+            onFocus={openVisualPopover}
+            onBlur={(e: FocusEvent<HTMLSpanElement>) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                clearVisualCloseTimer();
+                setVisualPopoverOpen(false);
+              }
+            }}
+            onKeyDown={(e: KeyboardEvent<HTMLSpanElement>) => {
+              if (e.key === 'Escape') {
+                clearVisualCloseTimer();
+                setVisualPopoverOpen(false);
+              }
+            }}
+          >
+            <button
+              ref={visualTriggerRef}
+              type="button"
+              aria-pressed={visualMatchEnabled}
+              aria-busy={isRescoring || undefined}
+              aria-describedby={visualMatchEnabled ? visualPopoverId : undefined}
+              {...(visualMatchEnabled
+                ? ({ interestfor: visualPopoverId } as Record<string, string>)
+                : {})}
+              style={{ anchorName: '--visual-match-trigger' } as CSSProperties}
+              onClick={handleVisualMatchToggle}
+              className="mp-arm-btn inline-flex items-center gap-1.5"
+            >
+              {isRescoring && (
+                <svg
+                  data-testid="visual-scoring-indicator"
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  className="h-3.5 w-3.5 animate-spin"
+                >
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="3"
+                    className="opacity-25"
+                  />
+                  <path
+                    fill="currentColor"
+                    d="M4 12a8 8 0 0 1 8-8V1C5.925 1 1 5.925 1 12h3Z"
+                    className="opacity-75"
+                  />
+                </svg>
+              )}
+              <span>Visual Match</span>
+            </button>
+
+            <div
+              ref={visualPopoverRef}
+              id={visualPopoverId}
+              role="region"
+              aria-label="Visual Match options"
+              hidden={!visualMatchEnabled || !visualPopoverOpen}
+              {...({ popover: 'manual' } as Record<string, string>)}
+              style={{ positionAnchor: '--visual-match-trigger' } as CSSProperties}
+              onMouseEnter={openVisualPopover}
+              onMouseLeave={scheduleCloseVisualPopover}
+              className={
+                visualMatchEnabled && visualPopoverOpen
+                  ? 'visual-rescore-popover :popover-open'
+                  : 'visual-rescore-popover'
+              }
+            >
+              <div className="text-xs font-medium text-slate-700">{visualTargetSummary}</div>
               <button
-                key={mp}
                 type="button"
-                aria-pressed={active}
-                onClick={() => toggleMarketplace(mp)}
-                className="mp-arm-btn"
+                disabled={
+                  !visualMatchEnabled ||
+                  !searchRunId ||
+                  allListings.length === 0 ||
+                  isRescoring ||
+                  isSearchInProgress
+                }
+                onClick={() => void handleRescoreLoadedListings()}
+                className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
-                {MARKETPLACE_LABELS[mp]}
+                {isRescoring ? 'Re-scoring...' : 'Re-score loaded Listings'}
               </button>
-            );
-          })}
+            </div>
+          </span>
         </div>
 
         {validationError && (
@@ -563,6 +1004,15 @@ export function SearchView({
         {sessionNotice && (
           <div role="status" className="text-xs text-slate-700">
             {sessionNotice}
+          </div>
+        )}
+
+        {visualMatchEnabled && visualStatusNotice?.message && (
+          <div
+            role="status"
+            className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+          >
+            {visualStatusNotice.message}
           </div>
         )}
       </section>
@@ -615,14 +1065,49 @@ export function SearchView({
               })}
             </div>
 
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeKnownShippingInPriceSort}
-                onChange={(e) => setIncludeKnownShippingInPriceSort(e.target.checked)}
-              />
-              <span>Include known shipping in price sort</span>
-            </label>
+            {showVisualControls && (
+              <div className="flex flex-1 flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <span>Match threshold</span>
+                  <input
+                    type="range"
+                    aria-label="Match threshold"
+                    min={30}
+                    max={95}
+                    step={1}
+                    value={visualThresholdPct}
+                    onChange={(e) => {
+                      hasAdjustedThresholdRef.current = true;
+                      const nextPct = Number(e.target.value);
+                      setLocalVisualThresholdPct(nextPct);
+                      onVisualMatchThresholdChange?.(nextPct / 100);
+                    }}
+                    className="w-24 accent-blue-600"
+                  />
+                </label>
+                <span className="text-xs font-semibold text-slate-700 tabular">
+                  {highlightedVisualMatchCount}{' '}
+                  {highlightedVisualMatchCount === 1 ? 'match' : 'matches'} ≥ {visualThresholdPct}%
+                </span>
+
+                <label className="ml-auto flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <span>Display sort</span>
+                  <select
+                    aria-label="Display sort"
+                    value={clientSortMode}
+                    onChange={(e) => setClientSortMode(e.target.value as ClientSortMode)}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                  >
+                    <option value="visual_match">Visual Match: Best</option>
+                    <option value="visual_match_newest">Visual Match: Newest</option>
+                    <option value="relevance">Relevance</option>
+                    <option value="newest">Newest</option>
+                    <option value="price_asc">Price: Low to High</option>
+                    <option value="price_desc">Price: High to Low</option>
+                  </select>
+                </label>
+              </div>
+            )}
           </div>
 
           <ListingGrid
@@ -630,6 +1115,8 @@ export function SearchView({
             watchlistedKeys={watchlistedKeys}
             onToggleWatchlist={onToggleWatchlist}
             newListingKeys={newListingKeys}
+            visualThreshold={visualThresholdPct / 100}
+            showVisualMatch={visualMatchEnabled}
           />
 
           <footer className="panel-box flex flex-wrap items-center justify-between gap-3">

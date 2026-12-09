@@ -20,3 +20,11 @@ Judgement rules for code review. Mechanical formatting, unused imports, and type
 ## Deterministic Test Boundaries
 
 - Inject or mock `fetch` and `BrowserTransport` in unit and integration tests instead of calling live Marketplaces or launching real browsers.
+
+## UI Overlays
+
+- Anchored popovers using CSS `position-area` must bind a unique per-instance `anchor-name` / `position-anchor` pair, include a `@supports not (position-area: ...)` fallback, and use a hover-bridge close delay when interactive.
+
+## Cross-Boundary Parity
+
+- When Node and `vision_sidecar` share filesystem or API conventions (supported image extensions, scan depth, payload fields), verify both sides match in the same diff.

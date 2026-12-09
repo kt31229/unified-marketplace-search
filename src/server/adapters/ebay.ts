@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import {
-  ListingSchema,
   type ConditionTier,
   type Listing,
   type ListingFormat,
+  ListingSchema,
   type MarketplaceId,
   type ShippingType,
   type SortOrder,
@@ -12,7 +12,6 @@ import {
 } from '../../shared/index.ts';
 import type { RawEbayCredentials } from '../secrets.ts';
 import { applyPostFilters } from './post-filter.ts';
-import { formatErrorWithUpstreamDetail } from './utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -23,6 +22,7 @@ import type {
   FetchLike,
   MarketplaceAdapter,
 } from './types.ts';
+import { collectPhotoUrls, formatErrorWithUpstreamDetail } from './utils.ts';
 
 export const EBAY_OAUTH_URL = 'https://api.ebay.com/identity/v1/oauth2/token';
 export const EBAY_BROWSE_SEARCH_URL = 'https://api.ebay.com/buy/browse/v1/item_summary/search';
@@ -221,6 +221,12 @@ function normalizeEbayItem(rawNode: unknown, adapterRank: number): Listing | nul
     item.additionalImages?.[0]?.imageUrl ??
     item.additionalImageUrls?.[0] ??
     null;
+  const primaryPhotoUrl = item.image?.imageUrl ?? item.thumbnailImages?.[0]?.imageUrl;
+  const photoUrls = collectPhotoUrls([
+    primaryPhotoUrl,
+    ...(item.additionalImages?.map((img) => img.imageUrl) ?? []),
+    ...(item.additionalImageUrls ?? []),
+  ]);
 
   const locationLabel =
     [item.itemLocation?.city, item.itemLocation?.stateOrProvince]
@@ -241,6 +247,7 @@ function normalizeEbayItem(rawNode: unknown, adapterRank: number): Listing | nul
     bidCount,
     buyNowPrice: buyNowPrice != null && Number.isFinite(buyNowPrice) ? buyNowPrice : null,
     thumbnailUrl,
+    ...(photoUrls ? { photoUrls } : {}),
     conditionLabel: item.condition ?? null,
     locationLabel,
     listedAt: item.itemCreationDate ?? null,

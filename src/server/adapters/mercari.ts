@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import {
-  ListingSchema,
   type ConditionTier,
   type Listing,
+  ListingSchema,
   type MarketplaceId,
   type SortOrder,
   type UnifiedFilter,
@@ -13,7 +13,6 @@ import type {
   BrowserSessionManager,
 } from '../browser-session-manager.ts';
 import { applyPostFilters } from './post-filter.ts';
-import { createTimeoutRace, formatErrorWithUpstreamDetail, isTimeoutError } from './utils.ts';
 import type {
   AdapterBatchResult,
   AdapterExecutionContext,
@@ -23,6 +22,12 @@ import type {
   ClockFn,
   MarketplaceAdapter,
 } from './types.ts';
+import {
+  collectPhotoUrls,
+  createTimeoutRace,
+  formatErrorWithUpstreamDetail,
+  isTimeoutError,
+} from './utils.ts';
 
 export const MERCARI_BATCH_SIZE = 100;
 export const MERCARI_TIMEOUT_MS = 20_000;
@@ -211,6 +216,10 @@ function normalizeMercariNode(
     item.photos?.[0]?.imageUrl,
     item.thumbnails?.[0],
   ]);
+  const photoUrls = collectPhotoUrls([
+    ...(item.photos?.map((photo) => pickValidHttpUrl([photo.imageUrl, photo.thumbnail])) ?? []),
+    ...(item.thumbnails ?? []),
+  ]);
 
   const candidate: Listing = {
     marketplace: 'mercari',
@@ -224,6 +233,7 @@ function normalizeMercariNode(
     bidCount: null,
     buyNowPrice: null,
     thumbnailUrl,
+    ...(photoUrls ? { photoUrls } : {}),
     conditionLabel: item.itemCondition?.name?.trim() || null,
     locationLabel: null,
     listedAt: convertEpochSecondsToIso(item.created),

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, type AppInstance } from '../../src/server/app.ts';
+import { type AppInstance, createApp } from '../../src/server/app.ts';
 
 const tempDirs: string[] = [];
 const activeApps: AppInstance[] = [];

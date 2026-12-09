@@ -1,9 +1,9 @@
 import fs from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseServerPort, startServer, type RunningServer } from '../../src/server/server.ts';
+import { parseServerPort, type RunningServer, startServer } from '../../src/server/server.ts';
 
 const tempDirs: string[] = [];
 const runningServers: RunningServer[] = [];

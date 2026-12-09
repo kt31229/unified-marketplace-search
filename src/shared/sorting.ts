@@ -1,14 +1,30 @@
 import {
-  MARKETPLACE_IDS,
   type Listing,
+  MARKETPLACE_IDS,
   type MarketplaceId,
   type SortOrder,
   type WatchlistEntry,
   type WatchlistSortOrder,
 } from './schemas.ts';
 
+export type ClientSortMode = SortOrder | 'visual_match' | 'visual_match_newest';
+
 export interface SortListingsOptions {
   includeKnownShippingInPriceSort?: boolean;
+  visualMatchThreshold?: number;
+}
+
+const DEFAULT_VISUAL_MATCH_THRESHOLD = 0.65;
+
+/**
+ * Compares a Visual Match score against a Match Threshold using rounded integer percentages
+ * so score pill highlighting, match counts, and threshold-bucketed sorting always agree.
+ */
+export function isVisualMatchAtOrAboveThreshold(
+  score: number,
+  threshold = DEFAULT_VISUAL_MATCH_THRESHOLD,
+): boolean {
+  return Math.round(score * 100) >= Math.round(threshold * 100);
 }
 
 function getEffectivePrice(listing: Listing, includeKnownShippingInPriceSort: boolean): number {
@@ -151,6 +167,102 @@ export function sortListings(
     return MARKETPLACE_IDS.indexOf(a.marketplace) - MARKETPLACE_IDS.indexOf(b.marketplace);
   });
 
+  return copy;
+}
+
+/**
+ * Compares two Listings by `listedAt` descending, placing valid timestamps before `null`/unparseable ones.
+ * Returns `null` when both have equal or both lack valid timestamps.
+ */
+function compareListedAtDesc(a: Listing, b: Listing): number | null {
+  const timeA = a.listedAt ? Date.parse(a.listedAt) : Number.NaN;
+  const timeB = b.listedAt ? Date.parse(b.listedAt) : Number.NaN;
+  const validA = Number.isFinite(timeA);
+  const validB = Number.isFinite(timeB);
+  if (validA && validB) {
+    if (timeB !== timeA) {
+      return timeB - timeA;
+    }
+    return null;
+  }
+  if (validA !== validB) {
+    return validA ? -1 : 1;
+  }
+  return null;
+}
+
+function compareAdapterFallback(a: Listing, b: Listing): number {
+  const rankDiff = a.adapterRank - b.adapterRank;
+  if (rankDiff !== 0) {
+    return rankDiff;
+  }
+  const mpDiff = MARKETPLACE_IDS.indexOf(a.marketplace) - MARKETPLACE_IDS.indexOf(b.marketplace);
+  if (mpDiff !== 0) {
+    return mpDiff;
+  }
+  return a.marketplaceListingId.localeCompare(b.marketplaceListingId);
+}
+
+/**
+ * Post-fetch display sorting supporting native SortOrder modes plus client-only visual modes:
+ * - `'visual_match'`: globally descending by `visualMatch.score` with unscored Listings at the bottom.
+ * - `'visual_match_newest'`: buckets `>= Match Threshold` above `< Match Threshold`, sorts each bucket
+ *   by `listedAt` descending (tie-broken by `visualMatch.score` desc), and places unscored Listings last.
+ */
+export function sortListingsForDisplay(
+  listings: readonly Listing[],
+  sortMode: ClientSortMode,
+  options: SortListingsOptions = {},
+): Listing[] {
+  if (sortMode !== 'visual_match' && sortMode !== 'visual_match_newest') {
+    return sortListings(listings, sortMode, options);
+  }
+
+  const copy = [...listings];
+
+  if (sortMode === 'visual_match') {
+    copy.sort((a, b) => {
+      const scoreA = a.visualMatch?.score;
+      const scoreB = b.visualMatch?.score;
+      if (scoreA != null && scoreB != null) {
+        if (scoreB !== scoreA) {
+          return scoreB - scoreA;
+        }
+      } else if (scoreA != null || scoreB != null) {
+        return scoreA != null ? -1 : 1;
+      }
+
+      return compareAdapterFallback(a, b);
+    });
+    return copy;
+  }
+
+  const threshold = options.visualMatchThreshold ?? DEFAULT_VISUAL_MATCH_THRESHOLD;
+  const getTier = (listing: Listing): number => {
+    if (listing.visualMatch == null) {
+      return 2;
+    }
+    return isVisualMatchAtOrAboveThreshold(listing.visualMatch.score, threshold) ? 0 : 1;
+  };
+
+  copy.sort((a, b) => {
+    const tierDiff = getTier(a) - getTier(b);
+    if (tierDiff !== 0) {
+      return tierDiff;
+    }
+
+    if (a.visualMatch != null && b.visualMatch != null) {
+      const timeDiff = compareListedAtDesc(a, b);
+      if (timeDiff !== null) {
+        return timeDiff;
+      }
+      if (b.visualMatch.score !== a.visualMatch.score) {
+        return b.visualMatch.score - a.visualMatch.score;
+      }
+    }
+
+    return compareAdapterFallback(a, b);
+  });
   return copy;
 }
 

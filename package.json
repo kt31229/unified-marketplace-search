@@ -11,9 +11,12 @@
     "build": "vite build && node scripts/build-server.mjs",
     "start": "node dist/server/index.js",
     "smoke:live": "tsx scripts/live-smoke.ts",
+    "setup:vision": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup-vision.ps1",
+    "vision:eval": "tsx scripts/vision-eval.ts",
     "lint": "biome check --error-on-warnings src tests scripts",
-    "format": "biome format --write src tests scripts",
+    "format": "biome check --write src tests scripts",
     "test": "vitest run",
+    "test:vision": "node scripts/test-vision.mjs",
     "typecheck": "tsc --noEmit",
     "check": "npm run lint && npm run typecheck && npm test && npm run build",
     "prepare": "git config core.hooksPath .githooks"

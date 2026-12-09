@@ -4,7 +4,12 @@
 		"includes": ["src/**", "tests/**", "scripts/**"]
 	},
 	"assist": {
-		"enabled": false
+		"enabled": true,
+		"actions": {
+			"source": {
+				"organizeImports": "on"
+			}
+		}
 	},
 	"formatter": {
 		"enabled": true,
