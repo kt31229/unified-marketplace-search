@@ -103,6 +103,8 @@ export const VisualMatchSchema = z.object({
   score: z.number().min(0).max(1),
   patchScore: z.number().min(0).max(1),
   colorScore: z.number().min(0).max(1),
+  localScore: z.number().min(0).max(1).nullable().optional(),
+  localMatcher: z.string().min(1).optional(),
   targetId: z.string().min(1),
   targetName: z.string().min(1),
   referenceImageId: z.string().min(1),

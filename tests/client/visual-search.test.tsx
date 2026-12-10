@@ -1277,4 +1277,154 @@ describe('Search Visual Match UI & card comparison', () => {
     expect(screen.queryByRole('button', { name: '95%' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Display sort')).not.toBeInTheDocument();
   });
+
+  it('renders Stage 2 localScore breakdown, muted skipped state, legacy fallback, and never shows raw keypoint counts', async () => {
+    const user = userEvent.setup();
+
+    const activeStage2Listing = makeListing({
+      marketplace: 'ebay',
+      marketplaceListingId: 'stage2-active',
+      title: 'Stage2 Active Fleece',
+      visualMatch: {
+        score: 0.84,
+        patchScore: 0.89,
+        colorScore: 0.72,
+        localScore: 0.81,
+        localMatcher: 'ALIKED+LightGlue',
+        targetId: 'polar-bears',
+        targetName: 'Polar Bears',
+        referenceImageId: 'ref-1',
+        referenceImageRelativePath: 'polar-bears/swatch.png',
+        matchedPhotoUrl: 'https://images.example.com/stage2-active.jpg',
+        matchedPhotoIndex: 0,
+      },
+    });
+    // Simulate unexpected diagnostic field on payload to assert UI never renders raw counts
+    (activeStage2Listing.visualMatch as Record<string, unknown>).localMatchCount = 42;
+
+    const skippedStage2Listing = makeListing({
+      marketplace: 'poshmark',
+      marketplaceListingId: 'stage2-skipped',
+      title: 'Stage2 Skipped Fleece',
+      visualMatch: {
+        score: 0.51,
+        patchScore: 0.54,
+        colorScore: 0.43,
+        localScore: null,
+        localMatcher: 'ALIKED+LightGlue',
+        targetId: 'polar-bears',
+        targetName: 'Polar Bears',
+        referenceImageId: 'ref-1',
+        referenceImageRelativePath: 'polar-bears/swatch.png',
+        matchedPhotoUrl: 'https://images.example.com/stage2-skipped.jpg',
+        matchedPhotoIndex: 0,
+      },
+    });
+
+    const legacyListing = makeListing({
+      marketplace: 'mercari',
+      marketplaceListingId: 'stage2-legacy',
+      title: 'Legacy Payload Fleece',
+      visualMatch: {
+        score: 0.76,
+        patchScore: 0.8,
+        colorScore: 0.68,
+        targetId: 'polar-bears',
+        targetName: 'Polar Bears',
+        referenceImageId: 'ref-1',
+        referenceImageRelativePath: 'polar-bears/swatch.png',
+        matchedPhotoUrl: 'https://images.example.com/stage2-legacy.jpg',
+        matchedPhotoIndex: 0,
+      },
+    });
+
+    const { fetchMock } = createBaseFetchMock({
+      onSearchStream: () => [
+        {
+          event: 'run_started',
+          data: {
+            searchRunId: 'run-stage2-ui',
+            diagnostics: {},
+            statuses: {
+              ebay: {
+                marketplace: 'ebay',
+                runStatus: 'running',
+                translationStatus: 'exact',
+                notices: [],
+                nativeSearchUrl: 'https://ebay.com',
+                loadedCount: 0,
+                droppedMalformedCount: 0,
+              },
+            },
+          },
+        },
+        {
+          event: 'listings_batch',
+          data: {
+            searchRunId: 'run-stage2-ui',
+            marketplace: 'ebay',
+            listings: [activeStage2Listing, skippedStage2Listing, legacyListing],
+            hasMore: false,
+          },
+        },
+        {
+          event: 'run_complete',
+          data: {
+            searchRunId: 'run-stage2-ui',
+            statuses: {
+              ebay: {
+                marketplace: 'ebay',
+                runStatus: 'success',
+                translationStatus: 'exact',
+                notices: [],
+                nativeSearchUrl: 'https://ebay.com',
+                loadedCount: 3,
+                droppedMalformedCount: 0,
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    render(<App fetchImpl={fetchMock} />);
+    await user.click(await screen.findByRole('button', { name: /^Visual Match$/i }));
+    await user.type(screen.getByLabelText('Search keywords'), 'fleece');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Search$/i }));
+
+    await waitFor(() => expect(screen.getByTestId('listing-grid')).toBeInTheDocument());
+
+    // Raw keypoint/correspondence counts never appear on Listing cards
+    expect(screen.getByTestId('listing-grid')).not.toHaveTextContent('42');
+
+    // 1. Active Stage 2 score pill -> comparison dialog shows ALIKED+LightGlue: 81%
+    await user.click(screen.getByRole('button', { name: '84%' }));
+    let dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Overall: 84%');
+    expect(dialog).toHaveTextContent('DINOv2 patch: 89%');
+    expect(dialog).toHaveTextContent('CIELAB color: 72%');
+    expect(dialog).toHaveTextContent('ALIKED+LightGlue: 81%');
+    expect(dialog).not.toHaveTextContent('42');
+    await user.click(within(dialog).getByRole('button', { name: /Close/i }));
+
+    // 2. Skipped Stage 2 score pill -> comparison dialog shows muted ALIKED+LightGlue: skipped
+    await user.click(screen.getByRole('button', { name: '51%' }));
+    dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Overall: 51%');
+    expect(dialog).toHaveTextContent('DINOv2 patch: 54%');
+    expect(dialog).toHaveTextContent('CIELAB color: 43%');
+    const skippedEl = within(dialog).getByText(/ALIKED\+LightGlue:\s*skipped/i);
+    expect(skippedEl).toHaveClass('text-slate-500');
+    await user.click(within(dialog).getByRole('button', { name: /Close/i }));
+
+    // 3. Legacy payload -> comparison dialog omits Stage 2 row cleanly
+    await user.click(screen.getByRole('button', { name: '76%' }));
+    dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Overall: 76%');
+    expect(dialog).toHaveTextContent('DINOv2 patch: 80%');
+    expect(dialog).toHaveTextContent('CIELAB color: 68%');
+    expect(dialog).not.toHaveTextContent('ALIKED+LightGlue');
+    expect(dialog).not.toHaveTextContent('skipped');
+    await user.click(within(dialog).getByRole('button', { name: /Close/i }));
+  });
 });

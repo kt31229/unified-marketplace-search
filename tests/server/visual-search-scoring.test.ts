@@ -6,6 +6,7 @@ import type { MarketplaceAdapter } from '../../src/server/adapters/types.ts';
 import { type AppInstance, createApp } from '../../src/server/app.ts';
 import type {
   VisionSidecarProcessHandle,
+  VisionSidecarScoreMatch,
   VisionSidecarScoreRequest,
   VisionSidecarTransport,
 } from '../../src/server/vision-sidecar-manager.ts';
@@ -76,6 +77,44 @@ describe('VisualMatch schemas and post-fetch sorting', () => {
       enabled: true,
       referenceTargetIds: ['polar-bears'],
     });
+  });
+
+  it('accepts optional backward-compatible localScore and localMatcher on VisualMatchSchema', () => {
+    const baseMatch = {
+      score: 0.84,
+      patchScore: 0.88,
+      colorScore: 0.72,
+      targetId: 'polar-bears',
+      targetName: 'Polar Bears Fleece',
+      referenceImageId: 'img-1',
+      referenceImageRelativePath: 'polar-bears/front.jpg',
+      matchedPhotoUrl: 'https://images.example.com/1-photo-2.jpg',
+      matchedPhotoIndex: 1,
+    };
+
+    const withStage2 = VisualMatchSchema.parse({
+      ...baseMatch,
+      localScore: 0.81,
+      localMatcher: 'ALIKED+LightGlue',
+    });
+    expect(withStage2.localScore).toBe(0.81);
+    expect(withStage2.localMatcher).toBe('ALIKED+LightGlue');
+
+    const withSkippedStage2 = VisualMatchSchema.parse({
+      ...baseMatch,
+      localScore: null,
+      localMatcher: 'ALIKED+LightGlue',
+    });
+    expect(withSkippedStage2.localScore).toBeNull();
+    expect(withSkippedStage2.localMatcher).toBe('ALIKED+LightGlue');
+
+    const legacy = VisualMatchSchema.parse(baseMatch);
+    expect(legacy.localScore).toBeUndefined();
+    expect(legacy.localMatcher).toBeUndefined();
+
+    expect(VisualMatchSchema.safeParse({ ...baseMatch, localScore: -0.1 }).success).toBe(false);
+    expect(VisualMatchSchema.safeParse({ ...baseMatch, localScore: 1.2 }).success).toBe(false);
+    expect(VisualMatchSchema.safeParse({ ...baseMatch, localMatcher: '' }).success).toBe(false);
   });
 
   it('sorts globally descending by visualMatch.score with unscored Listings at the bottom and deterministic tie-breakers', () => {
@@ -819,5 +858,132 @@ describe('Server Visual Match SSE scoring integration', () => {
     expect(batch?.data.listings as Listing[]).toHaveLength(1);
     expect(photoFetch).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('forwards localScore and localMatcher from sidecar /score onto VisualMatch while omitting localMatchCount', async () => {
+    const dataDir = createTempDir('ums-visual-stage2-forward-');
+    const refDir = createReferenceDirWithTarget();
+
+    const transport: VisionSidecarTransport = {
+      isInstalled: () => true,
+      async start(): Promise<VisionSidecarProcessHandle> {
+        return {
+          async health() {
+            return { status: 'ready' };
+          },
+          async indexReferences() {
+            return {
+              targets: [],
+              totalImages: 1,
+              indexedCount: 1,
+              skippedCount: 0,
+              removedCount: 0,
+              elapsedMs: 1,
+            };
+          },
+          async scoreBatch(req) {
+            const results: Record<string, VisionSidecarScoreMatch | null> = {};
+            for (const item of req.listings) {
+              const photo = item.photos[0]!;
+              const isMatched = item.listingKey.endsWith('matched');
+              results[item.listingKey] = {
+                score: isMatched ? 0.86 : 0.45,
+                patchScore: isMatched ? 0.88 : 0.48,
+                colorScore: isMatched ? 0.78 : 0.39,
+                localScore: isMatched ? 0.84 : null,
+                localMatcher: 'ALIKED+LightGlue',
+                localMatchCount: isMatched ? 37 : null,
+                targetId: 'polar-bears',
+                targetName: 'Polar Bears',
+                referenceImageId: 'img-1',
+                referenceImageRelativePath: 'polar-bears/front.png',
+                matchedPhotoUrl: photo.photoUrl,
+                matchedPhotoIndex: 0,
+              };
+            }
+            return { results };
+          },
+          async stop() {},
+        };
+      },
+    };
+
+    const ebayAdapter: MarketplaceAdapter = {
+      id: 'ebay',
+      translateFilters: (keywords) => ({
+        marketplace: 'ebay',
+        status: 'exact',
+        notices: [],
+        nativeSearchUrl: `https://ebay.com/sch?q=${encodeURIComponent(keywords)}`,
+      }),
+      async executeInitial() {
+        return {
+          runStatus: 'success',
+          listings: [
+            makeListing({
+              marketplace: 'ebay',
+              marketplaceListingId: 'matched',
+              photoUrls: ['https://cdn.example.com/matched.jpg'],
+            }),
+            makeListing({
+              marketplace: 'ebay',
+              marketplaceListingId: 'skipped',
+              photoUrls: ['https://cdn.example.com/skipped.jpg'],
+            }),
+          ],
+          droppedMalformedCount: 0,
+          hasMore: false,
+        };
+      },
+      async loadMore() {
+        return { runStatus: 'empty', listings: [], droppedMalformedCount: 0, hasMore: false };
+      },
+    };
+
+    const instance = createApp({
+      dataDir,
+      visionSidecarTransport: transport,
+      visualPhotoFetch: async () => new Response(Buffer.from('ok-jpeg'), { status: 200 }),
+      adapters: {
+        ebay: ebayAdapter,
+        poshmark: createUnconfiguredAdapter('poshmark'),
+        mercari: createUnconfiguredAdapter('mercari'),
+        facebook: createUnconfiguredAdapter('facebook'),
+      },
+    });
+    activeApps.push(instance);
+    instance.database.settings.updateSettings({ referenceImagesDir: refDir });
+
+    const res = await instance.app.request('/api/searches/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        keywords: 'fleece',
+        unifiedFilters: createDefaultUnifiedFilter(),
+        marketplaces: ['ebay'],
+        sortOrder: 'relevance',
+        visualMatch: { enabled: true },
+      }),
+    });
+
+    const events = await readSseEvents(res);
+    const batch = events.find((e) => e.event === 'listings_batch');
+    const listings = batch?.data.listings as Listing[];
+    const matched = listings.find((l) => l.marketplaceListingId === 'matched');
+    const skipped = listings.find((l) => l.marketplaceListingId === 'skipped');
+
+    expect(matched?.visualMatch).toMatchObject({
+      score: 0.86,
+      localScore: 0.84,
+      localMatcher: 'ALIKED+LightGlue',
+    });
+    expect('localMatchCount' in (matched?.visualMatch ?? {})).toBe(false);
+
+    expect(skipped?.visualMatch).toMatchObject({
+      score: 0.45,
+      localScore: null,
+      localMatcher: 'ALIKED+LightGlue',
+    });
+    expect('localMatchCount' in (skipped?.visualMatch ?? {})).toBe(false);
   });
 });

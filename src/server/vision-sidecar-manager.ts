@@ -26,6 +26,7 @@ export interface VisionSidecarRawHealth {
 export interface VisionSidecarEmbedding {
   patchFeatures: number[][];
   labHist: number[];
+  stage2PayloadBase64?: string | null;
 }
 
 export interface VisionSidecarScorePhotoInput {
@@ -51,6 +52,9 @@ export interface VisionSidecarScoreMatch {
   score: number;
   patchScore: number;
   colorScore: number;
+  localScore?: number | null;
+  localMatcher?: string | null;
+  localMatchCount?: number | null;
   targetId: string;
   targetName: string;
   referenceImageId: string;
