@@ -19,18 +19,44 @@ function getProvisionedVenvPython() {
   return path.join(xdgDataHome, 'unified-marketplace-search', 'vision', 'venv', 'bin', 'python');
 }
 
-function hasPytest(pythonPath) {
+function hasModule(pythonPath, moduleName) {
   if (!fs.existsSync(pythonPath)) {
     return false;
   }
-  const probe = spawnSync(pythonPath, ['-m', 'pytest', '--version'], { stdio: 'ignore' });
+  const probe = spawnSync(pythonPath, ['-m', moduleName, '--version'], { stdio: 'ignore' });
   return probe.status === 0;
 }
 
+function runRuffCheck(pythonPath) {
+  const ruffArgs = ['check', '--config', 'vision_sidecar/pyproject.toml', 'vision_sidecar'];
+  if (hasModule(pythonPath, 'ruff')) {
+    const result = spawnSync(pythonPath, ['-m', 'ruff', ...ruffArgs], { stdio: 'inherit' });
+    return result.status ?? 1;
+  }
+  const uvResult = spawnSync('uv', ['run', '--no-project', '--with', 'ruff', 'ruff', ...ruffArgs], {
+    stdio: 'inherit',
+  });
+  if (uvResult.error) {
+    console.error(
+      'Failed to run vision_sidecar lint: neither a venv with ruff nor `uv` was found.',
+      uvResult.error.message,
+    );
+    return 1;
+  }
+  return uvResult.status ?? 1;
+}
+
+const lintOnly = process.argv.includes('--lint-only');
 const venvPython = getProvisionedVenvPython();
+
+const lintStatus = runRuffCheck(venvPython);
+if (lintStatus !== 0 || lintOnly) {
+  process.exit(lintStatus);
+}
+
 const pytestArgs = ['vision_sidecar/tests'];
 
-if (hasPytest(venvPython)) {
+if (hasModule(venvPython, 'pytest')) {
   const result = spawnSync(venvPython, ['-m', 'pytest', ...pytestArgs], { stdio: 'inherit' });
   process.exit(result.status ?? 1);
 }

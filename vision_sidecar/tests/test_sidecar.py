@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
+
 from vision_sidecar.app import create_app
 from vision_sidecar.models import PIPELINE_VERSION
 
@@ -367,6 +368,7 @@ def test_index_invalidates_on_pipeline_version_change(tmp_path: Path) -> None:
 
 def test_cli_rejects_non_loopback_host() -> None:
     import pytest
+
     from vision_sidecar.app import main
 
     with pytest.raises(SystemExit):
