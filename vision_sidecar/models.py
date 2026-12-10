@@ -9,7 +9,7 @@ from typing import Any, Protocol
 import numpy as np
 from PIL import Image
 
-PIPELINE_VERSION = "birefnet-dinov2-vitl14-reg-lab-v1"
+PIPELINE_VERSION = "birefnet-dinov2-vitl14-reg-lab-v2"
 BIREFNET_MODEL_ID = "ZhengPeng7/BiRefNet"
 DINOV2_MODEL_ID = "facebook/dinov2-with-registers-large"
 

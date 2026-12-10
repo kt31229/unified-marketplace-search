@@ -1,10 +1,12 @@
-"""Persistent disk Reference Index store keyed by relativePath, sha256, and pipelineVersion."""
+"""Persistent disk Reference Index store using a JSON manifest + binary .npz tensor archive."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,8 @@ import numpy as np
 from vision_sidecar.models import PIPELINE_VERSION
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+INDEX_FORMAT_VERSION = 2
+ARCHIVE_TOKEN_KEY = "__archive_token__"
 
 
 def resolve_default_data_dir() -> Path:
@@ -33,11 +37,34 @@ def resolve_default_data_dir() -> Path:
 def resolve_index_path(
     data_dir: str | Path | None = None, index_path: str | Path | None = None
 ) -> Path:
-    """Resolve the persistent Reference Index JSON file path."""
+    """Resolve the persistent Reference Index JSON manifest path."""
     if index_path is not None:
         return Path(index_path).resolve()
     base_dir = Path(data_dir).resolve() if data_dir is not None else resolve_default_data_dir()
     return base_dir / "vision" / "reference-index.json"
+
+
+def resolve_archive_path(index_file: Path) -> Path:
+    """Resolve the companion binary .npz tensor archive path for a manifest file."""
+    if index_file.suffix.lower() == ".npz":
+        return index_file.with_name(f"{index_file.name}.npz")
+    return index_file.with_suffix(".npz")
+
+
+def _tensor_keys(tensor_key: str) -> tuple[str, str]:
+    """Return the (patch_key, lab_key) archive names for a Reference Image tensor key."""
+    return f"{tensor_key}__patch", f"{tensor_key}__lab"
+
+
+def _atomic_write(target_path: Path, write_fn: Callable[[Path], None]) -> None:
+    """Write to a sibling temp path and atomically replace target_path, cleaning up on failure."""
+    tmp_path = target_path.with_name(f"{target_path.name}.tmp")
+    try:
+        write_fn(tmp_path)
+        os.replace(tmp_path, target_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def compute_sha256(file_path: Path) -> str:
@@ -64,7 +91,7 @@ class IndexedReferenceImage:
     patch_features: np.ndarray
     lab_hist: np.ndarray
 
-    def to_record(self) -> dict[str, Any]:
+    def to_manifest_record(self, tensor_key: str) -> dict[str, Any]:
         return {
             "id": self.id,
             "targetId": self.target_id,
@@ -74,12 +101,16 @@ class IndexedReferenceImage:
             "pipelineVersion": self.pipeline_version,
             "isSwatch": self.is_swatch,
             "masked": self.masked,
-            "patchFeatures": self.patch_features.tolist(),
-            "labHist": self.lab_hist.tolist(),
+            "tensorKey": tensor_key,
         }
 
     @classmethod
-    def from_record(cls, record: dict[str, Any]) -> IndexedReferenceImage:
+    def from_manifest_and_tensors(
+        cls,
+        record: dict[str, Any],
+        patch_features: np.ndarray,
+        lab_hist: np.ndarray,
+    ) -> IndexedReferenceImage:
         return cls(
             id=str(record["id"]),
             target_id=str(record["targetId"]),
@@ -89,8 +120,8 @@ class IndexedReferenceImage:
             pipeline_version=str(record["pipelineVersion"]),
             is_swatch=bool(record["isSwatch"]),
             masked=bool(record["masked"]),
-            patch_features=np.asarray(record["patchFeatures"], dtype=np.float32),
-            lab_hist=np.asarray(record["labHist"], dtype=np.float32),
+            patch_features=np.asarray(patch_features, dtype=np.float32),
+            lab_hist=np.asarray(lab_hist, dtype=np.float32),
         )
 
 
@@ -99,49 +130,94 @@ class ReferenceIndexStore:
 
     def __init__(self, index_file: Path) -> None:
         self.index_file = index_file
+        self.archive_file = resolve_archive_path(index_file)
         self.reference_dir: str | None = None
         self.entries: dict[str, IndexedReferenceImage] = {}
         self._load()
 
     def _load(self) -> None:
-        if not self.index_file.exists():
+        if not self.index_file.exists() or not self.archive_file.exists():
             return
         try:
             raw = json.loads(self.index_file.read_text(encoding="utf-8"))
         except Exception:
             return
-        if not isinstance(raw, dict):
+        if not isinstance(raw, dict) or raw.get("formatVersion") != INDEX_FORMAT_VERSION:
             return
-        raw_ref_dir = raw.get("referenceDir")
-        self.reference_dir = (
-            str(raw_ref_dir) if isinstance(raw_ref_dir, str) and raw_ref_dir else None
-        )
+        expected_token = raw.get("archiveToken")
+        if not isinstance(expected_token, str) or not expected_token:
+            return
         records = raw.get("images", [])
         if not isinstance(records, list):
             return
+        raw_ref_dir = raw.get("referenceDir")
+        ref_dir = str(raw_ref_dir) if isinstance(raw_ref_dir, str) and raw_ref_dir else None
+
         loaded: dict[str, IndexedReferenceImage] = {}
-        for rec in records:
-            if not isinstance(rec, dict):
-                continue
-            try:
-                entry = IndexedReferenceImage.from_record(rec)
-                loaded[entry.relative_path] = entry
-            except Exception:
-                continue
+        try:
+            with np.load(self.archive_file, allow_pickle=False) as archive:
+                archive_keys = set(archive.files)
+                if ARCHIVE_TOKEN_KEY not in archive_keys:
+                    return
+                actual_token = bytes(archive[ARCHIVE_TOKEN_KEY].tobytes()).decode("ascii")
+                if actual_token != expected_token:
+                    return
+                for rec in records:
+                    if not isinstance(rec, dict):
+                        continue
+                    tensor_key = rec.get("tensorKey")
+                    if not isinstance(tensor_key, str) or not tensor_key:
+                        continue
+                    patch_key, lab_key = _tensor_keys(tensor_key)
+                    if patch_key not in archive_keys or lab_key not in archive_keys:
+                        continue
+                    try:
+                        entry = IndexedReferenceImage.from_manifest_and_tensors(
+                            rec,
+                            archive[patch_key],
+                            archive[lab_key],
+                        )
+                        loaded[entry.relative_path] = entry
+                    except Exception:
+                        continue
+        except Exception:
+            return
+
+        self.reference_dir = ref_dir
         self.entries = loaded
 
     def save(self) -> None:
         self.index_file.parent.mkdir(parents=True, exist_ok=True)
+        archive_token = uuid.uuid4().hex
+        tensors: dict[str, np.ndarray] = {
+            ARCHIVE_TOKEN_KEY: np.frombuffer(archive_token.encode("ascii"), dtype=np.uint8)
+        }
+        manifest_images: list[dict[str, Any]] = []
+        for idx, key in enumerate(sorted(self.entries.keys())):
+            entry = self.entries[key]
+            tensor_key = f"img_{idx}"
+            patch_key, lab_key = _tensor_keys(tensor_key)
+            tensors[patch_key] = np.asarray(entry.patch_features, dtype=np.float32)
+            tensors[lab_key] = np.asarray(entry.lab_hist, dtype=np.float32)
+            manifest_images.append(entry.to_manifest_record(tensor_key))
+
         payload = {
+            "formatVersion": INDEX_FORMAT_VERSION,
+            "archiveToken": archive_token,
             "pipelineVersion": PIPELINE_VERSION,
             "referenceDir": self.reference_dir,
-            "images": [
-                self.entries[k].to_record() for k in sorted(self.entries.keys())
-            ],
+            "images": manifest_images,
         }
-        tmp_path = self.index_file.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(payload), encoding="utf-8")
-        os.replace(tmp_path, self.index_file)
+
+        def write_archive(tmp_path: Path) -> None:
+            with tmp_path.open("wb") as fh:
+                np.savez(fh, **tensors)
+
+        _atomic_write(self.archive_file, write_archive)
+        _atomic_write(
+            self.index_file,
+            lambda tmp_path: tmp_path.write_text(json.dumps(payload), encoding="utf-8"),
+        )
 
     def count_summary(self) -> tuple[int, int]:
         """Return (indexImageCount, indexTargetCount)."""

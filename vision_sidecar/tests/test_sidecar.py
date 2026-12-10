@@ -553,3 +553,154 @@ def test_unhandled_exception_returns_json_detail_on_500(tmp_path: Path) -> None:
     res = client.post("/index", json={"referenceDir": str(ref_dir)})
     assert res.status_code == 500
     assert res.json() == {"detail": "RuntimeError: simulated CUDA dtype mismatch"}
+
+
+def test_index_persists_tensors_in_binary_npz_and_keeps_json_manifest_compact(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    data_dir = tmp_path / "data"
+    ref_dir = tmp_path / "reference_images"
+    make_garment_on_white_png(ref_dir / "dino2" / "cherokee dinosaurs 2-1.png", (30, 120, 220))
+    make_garment_on_white_png(ref_dir / "red-stripes.png", (210, 35, 35))
+
+    loader1 = StubModelLoader()
+    client1 = TestClient(create_app(model_loader=loader1, data_dir=data_dir))
+    res1 = client1.post("/index", json={"referenceDir": str(ref_dir)})
+    assert res1.status_code == 200
+    assert res1.json()["indexedCount"] == 2
+
+    vision_dir = data_dir / "vision"
+    manifest_file = vision_dir / "reference-index.json"
+    archive_file = vision_dir / "reference-index.npz"
+    assert manifest_file.exists()
+    assert archive_file.exists()
+    assert [p.name for p in vision_dir.glob("*.tmp*")] == []
+
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    assert len(manifest["images"]) == 2
+    for rec in manifest["images"]:
+        assert "patchFeatures" not in rec
+        assert "labHist" not in rec
+
+    with np.load(archive_file) as archive:
+        tensor_keys = [k for k in archive.files if not k.startswith("__")]
+        assert len(tensor_keys) == 4
+        for key in tensor_keys:
+            assert archive[key].dtype == np.float32
+
+    # Score before reload
+    listing_img = Image.new("RGB", (32, 32), (255, 255, 255))
+    arr_listing = np.asarray(listing_img, dtype=np.uint8).copy()
+    arr_listing[8:24, 8:24] = (30, 120, 220)
+    listing_b64 = encode_image_base64(Image.fromarray(arr_listing, mode="RGB"))
+    score_payload = {
+        "referenceDir": str(ref_dir),
+        "listings": [
+            {
+                "listingKey": "ebay:42",
+                "photos": [
+                    {
+                        "photoIndex": 0,
+                        "photoUrl": "https://img.example.com/blue-dino.png",
+                        "imageBase64": listing_b64,
+                    }
+                ],
+            }
+        ],
+    }
+    match_before = client1.post("/score", json=score_payload).json()["results"]["ebay:42"]
+
+    # Reload in a brand-new app instance without re-encoding
+    loader2 = StubModelLoader()
+    client2 = TestClient(create_app(model_loader=loader2, data_dir=data_dir))
+    assert client2.get("/health").json()["indexImageCount"] == 2
+    res2 = client2.post("/index", json={"referenceDir": str(ref_dir)})
+    assert res2.json()["skippedCount"] == 2
+    assert loader2.embed_calls == 0
+
+    match_after = client2.post("/score", json=score_payload).json()["results"]["ebay:42"]
+    assert match_after == match_before
+    assert match_after["targetId"] == "dino2"
+    assert match_after["referenceImageRelativePath"] == "dino2/cherokee dinosaurs 2-1.png"
+
+
+def test_index_rebuilds_cleanly_on_missing_corrupted_or_mismatched_npz_archive(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    data_dir = tmp_path / "data"
+    ref_dir = tmp_path / "reference_images"
+    make_garment_on_white_png(ref_dir / "target-a" / "a.png", (30, 120, 220))
+    make_garment_on_white_png(ref_dir / "target-b" / "b.png", (210, 35, 35))
+
+    client1 = TestClient(create_app(model_loader=StubModelLoader(), data_dir=data_dir))
+    assert client1.post("/index", json={"referenceDir": str(ref_dir)}).json()["indexedCount"] == 2
+
+    manifest_file = data_dir / "vision" / "reference-index.json"
+    archive_file = data_dir / "vision" / "reference-index.npz"
+
+    def assert_rebuilds_cleanly(expected_count: int) -> TestClient:
+        loader = StubModelLoader()
+        client = TestClient(create_app(model_loader=loader, data_dir=data_dir))
+        health = client.get("/health").json()
+        assert health["indexImageCount"] == 0
+        assert health["pipelineVersion"] == "birefnet-dinov2-vitl14-reg-lab-v2"
+        rebuilt = client.post("/index", json={"referenceDir": str(ref_dir)}).json()
+        assert rebuilt["indexedCount"] == expected_count
+        assert rebuilt["skippedCount"] == 0
+        assert loader.embed_calls == expected_count
+        assert archive_file.exists()
+        return client
+
+    # 1. Missing .npz archive -> loads empty without crashing and rebuilds cleanly
+    archive_file.unlink()
+    assert_rebuilds_cleanly(2)
+
+    # 2. Corrupted .npz archive -> loads empty without crashing and rebuilds cleanly
+    archive_file.write_bytes(b"not a valid npz zip archive")
+    assert_rebuilds_cleanly(2)
+
+    # 3. Mismatched archive/manifest pair (simulated torn write where .npz comes from another save)
+    saved_manifest_text = manifest_file.read_text(encoding="utf-8")
+    make_garment_on_white_png(ref_dir / "target-c" / "c.png", (40, 190, 80))
+    client_newer = TestClient(create_app(model_loader=StubModelLoader(), data_dir=data_dir))
+    res_newer = client_newer.post("/index", json={"referenceDir": str(ref_dir)}).json()
+    assert res_newer["totalImages"] == 3
+    # Restore older manifest alongside newer .npz archive -> must detect mismatch and rebuild all
+    manifest_file.write_text(saved_manifest_text, encoding="utf-8")
+    client_rebuilt = assert_rebuilds_cleanly(3)
+
+    # 4. Subsequent /index skips all unchanged images once rebuilt
+    res_repeat = client_rebuilt.post("/index", json={"referenceDir": str(ref_dir)}).json()
+    assert res_repeat["indexedCount"] == 0
+    assert res_repeat["skippedCount"] == 3
+
+    # 5. Legacy v1 plain-JSON index without .npz -> rebuilds into v2 .npz + JSON manifest
+    archive_file.unlink()
+    manifest_file.write_text(
+        json.dumps(
+            {
+                "pipelineVersion": "birefnet-dinov2-vitl14-reg-lab-v1",
+                "referenceDir": str(ref_dir.resolve()),
+                "images": [
+                    {
+                        "id": "target-a/a.png",
+                        "targetId": "target-a",
+                        "targetName": "target-a",
+                        "relativePath": "target-a/a.png",
+                        "sha256": "legacy",
+                        "pipelineVersion": "birefnet-dinov2-vitl14-reg-lab-v1",
+                        "isSwatch": False,
+                        "masked": True,
+                        "patchFeatures": [[0.1, 0.2]],
+                        "labHist": [1.0],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert_rebuilds_cleanly(3)
