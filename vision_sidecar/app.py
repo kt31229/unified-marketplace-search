@@ -386,9 +386,7 @@ def create_app(
                     and raw_rgb is not None
                     and (needs_local or req.returnEmbeddings)
                 ):
-                    query_local = pipeline.extract_stage2_features(
-                        raw_rgb, raw_mask, raw_is_swatch
-                    )
+                    query_local = pipeline.extract_stage2_features(raw_rgb, raw_mask, raw_is_swatch)
 
                 if req.returnEmbeddings and photo.embedding is None:
                     embeddings_out[photo.photoUrl] = {

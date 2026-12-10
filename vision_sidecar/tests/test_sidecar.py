@@ -941,9 +941,7 @@ def test_real_model_loader_lazily_loads_aliked_and_lightglue(monkeypatch) -> Non
     assert descs.shape == (2, 128) and descs.dtype == np.float32
     assert kp_scores.shape == (2,) and kp_scores.dtype == np.float32
 
-    matches, match_scores = loader.match_local_features(
-        kps, descs, (64, 48), kps, descs, (64, 48)
-    )
+    matches, match_scores = loader.match_local_features(kps, descs, (64, 48), kps, descs, (64, 48))
     assert recorded["image0_size"] == [[64.0, 48.0]]
     assert matches.shape == (2, 2) and matches.dtype == np.int32
     assert match_scores.shape == (2,) and match_scores.dtype == np.float32
@@ -1022,15 +1020,11 @@ def test_stage2_foreground_crop_mask_filtering_and_swatch_bypass(tmp_path: Path)
 def test_stage2_reliability_weight_and_texture_override(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     ref_dir = tmp_path / "reference_images"
-    make_motif_garment_on_white_png(
-        ref_dir / "prints" / "illustrated_dino.png", size=(128, 128)
-    )
+    make_motif_garment_on_white_png(ref_dir / "prints" / "illustrated_dino.png", size=(128, 128))
     make_textured_swatch_png(
         ref_dir / "prints" / "plaid_repeat.png", (180, 40, 40), size=(128, 128)
     )
-    make_motif_garment_on_white_png(
-        ref_dir / "prints" / "Red_TEXTURE_plaid.png", size=(128, 128)
-    )
+    make_motif_garment_on_white_png(ref_dir / "prints" / "Red_TEXTURE_plaid.png", size=(128, 128))
     make_garment_on_white_png(
         ref_dir / "prints" / "solid_blank.png", (40, 100, 200), size=(128, 128)
     )

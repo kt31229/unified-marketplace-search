@@ -205,12 +205,15 @@ class RealModelLoader:
             grid_size = int(round(np.sqrt(num_patches)))
             if grid_size * grid_size == num_patches:
                 mask_u8 = (np.clip(mask, 0.0, 1.0) * 255).astype(np.uint8)
-                grid_mask = np.asarray(
-                    Image.fromarray(mask_u8).resize(
-                        (grid_size, grid_size), Image.Resampling.BILINEAR
-                    ),
-                    dtype=np.float32,
-                ).reshape(-1) / 255.0
+                grid_mask = (
+                    np.asarray(
+                        Image.fromarray(mask_u8).resize(
+                            (grid_size, grid_size), Image.Resampling.BILINEAR
+                        ),
+                        dtype=np.float32,
+                    ).reshape(-1)
+                    / 255.0
+                )
                 fg_indices = np.where(grid_mask >= 0.5)[0]
                 if len(fg_indices) > 0:
                     patch_tokens = patch_tokens[fg_indices]

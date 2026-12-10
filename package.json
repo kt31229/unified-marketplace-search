@@ -16,6 +16,7 @@
     "lint": "biome check --error-on-warnings src tests scripts",
     "lint:vision": "node scripts/test-vision.mjs --lint-only",
     "format": "biome check --write src tests scripts",
+    "format:vision": "node scripts/test-vision.mjs --format",
     "test": "vitest run",
     "test:vision": "node scripts/test-vision.mjs",
     "typecheck": "tsc --noEmit",

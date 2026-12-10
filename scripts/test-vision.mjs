@@ -27,8 +27,7 @@ function hasModule(pythonPath, moduleName) {
   return probe.status === 0;
 }
 
-function runRuffCheck(pythonPath) {
-  const ruffArgs = ['check', '--config', 'vision_sidecar/pyproject.toml', 'vision_sidecar'];
+function runRuff(pythonPath, ruffArgs, actionLabel) {
   if (hasModule(pythonPath, 'ruff')) {
     const result = spawnSync(pythonPath, ['-m', 'ruff', ...ruffArgs], { stdio: 'inherit' });
     return result.status ?? 1;
@@ -38,7 +37,7 @@ function runRuffCheck(pythonPath) {
   });
   if (uvResult.error) {
     console.error(
-      'Failed to run vision_sidecar lint: neither a venv with ruff nor `uv` was found.',
+      `Failed to run vision_sidecar ${actionLabel}: neither a venv with ruff nor \`uv\` was found.`,
       uvResult.error.message,
     );
     return 1;
@@ -46,8 +45,37 @@ function runRuffCheck(pythonPath) {
   return uvResult.status ?? 1;
 }
 
+function runRuffFormat(pythonPath) {
+  const formatStatus = runRuff(
+    pythonPath,
+    ['format', '--config', 'vision_sidecar/pyproject.toml', 'vision_sidecar'],
+    'format',
+  );
+  if (formatStatus !== 0) {
+    return formatStatus;
+  }
+  return runRuff(
+    pythonPath,
+    ['check', '--fix', '--config', 'vision_sidecar/pyproject.toml', 'vision_sidecar'],
+    'lint-fix',
+  );
+}
+
+function runRuffCheck(pythonPath) {
+  return runRuff(
+    pythonPath,
+    ['check', '--config', 'vision_sidecar/pyproject.toml', 'vision_sidecar'],
+    'lint',
+  );
+}
+
+const formatOnly = process.argv.includes('--format');
 const lintOnly = process.argv.includes('--lint-only');
 const venvPython = getProvisionedVenvPython();
+
+if (formatOnly) {
+  process.exit(runRuffFormat(venvPython));
+}
 
 const lintStatus = runRuffCheck(venvPython);
 if (lintStatus !== 0 || lintOnly) {

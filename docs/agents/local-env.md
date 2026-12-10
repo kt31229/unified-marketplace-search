@@ -20,11 +20,11 @@ Non-obvious constraints for agents running in this Windows workspace.
 - Run live marketplace checks via `npm run smoke:live` with `UMS_DATA_DIR` pointed at a temporary directory so user profiles and SQLite state stay untouched.
 - Place temporary `npx tsx` or `patchright` diagnostic scripts that import workspace packages (`patchright`, `src/...`) under the gitignored `.scratch/` directory at the repo root instead of inline PowerShell `-e` strings so Node resolves workspace `node_modules` cleanly.
 - Launch headless Chrome UI probes via `patchright` with `{ channel: 'chrome', headless: true }` and `BypassSandbox: true` (bundled `chrome-headless-shell` is not installed).
-- Run `npm run format` before `npm run check` after multi-file edits to avoid Biome formatting round-trips.
+- Run `npm run format` before `npm run check` after multi-file edits to avoid Biome formatting round-trips, and `npm run format:vision` after Python edits in `vision_sidecar/` to avoid Ruff round-trips.
 
 ## Subagent Reviews
 
 - Default read-only diff reviewers (such as `/code-review` subagents) to `Model: "flash"` to avoid `429 RESOURCE_EXHAUSTED` stalls when running parallel reviews.
-- Read-only review subagents can run `npm run lint`, `npm run typecheck`, and read-only `git`; leave `npm test` and `npm run build` to the parent agent (Vite/Vitest writes to `node_modules/.vite-temp/` and `dist/`, which fails with `EPERM` in the read-only sandbox).
+- Read-only review subagents can run `npm run lint`, `npm run typecheck`, and read-only `git`; leave `npm test`, `npm run build`, and `npm run test:vision` / `npm run lint:vision` to the parent agent (Vite/Vitest writes to `node_modules/.vite-temp/` and `dist/`, which fails with `EPERM` in the read-only sandbox, and the vision scripts invoke the external venv).
 - Inside a git worktree, read-only review subagents lack `BypassSandbox` and cannot run `git`; export the diff to `.scratch/review-diff.patch` before spawning them, pass that path in their prompt, and delete it after review.
 

@@ -1,4 +1,4 @@
-"""Three-stage local visual matching pipeline: BiRefNet masking, DINOv2 MaxSim, CIELAB color."""
+"""Two-stage visual matching pipeline: Stage 1 (BiRefNet/DINOv2/CIELAB) and Stage 2 (local)."""
 
 from __future__ import annotations
 
@@ -394,7 +394,7 @@ def should_bypass_mask(mask: np.ndarray, filename_or_path: str | None = None) ->
 
 
 class VisionPipeline:
-    """Three-stage local visual matching pipeline."""
+    """Two-stage local visual matching pipeline (Stage 1 global/patch+color, Stage 2 local)."""
 
     def __init__(self, model_loader: VisionModels) -> None:
         self.model_loader = model_loader
@@ -402,7 +402,7 @@ class VisionPipeline:
     def encode_image(
         self, image: Image.Image, filename_or_path: str | None = None
     ) -> EncodedFeatures:
-        """Run Stage 1 (masking/swatch bypass), Stage 2 (DINOv2 patches), Stage 3 (CIELAB hist)."""
+        """Run Stage 1 encoding: BiRefNet masking (or swatch bypass), DINOv2, and CIELAB."""
         rgb = image.convert("RGB")
         bypass_mask = is_swatch_filename(filename_or_path)
         raw_mask: np.ndarray | None = None
@@ -480,7 +480,5 @@ class VisionPipeline:
         """Return (combined_score, patch_score, color_score) all in [0, 1]."""
         patch_score = compute_patch_maxsim(query_patches, ref_patches)
         color_score = compute_color_similarity(query_lab_hist, ref_lab_hist)
-        combined = float(
-            np.clip(PATCH_WEIGHT * patch_score + COLOR_WEIGHT * color_score, 0.0, 1.0)
-        )
+        combined = float(np.clip(PATCH_WEIGHT * patch_score + COLOR_WEIGHT * color_score, 0.0, 1.0))
         return combined, patch_score, color_score

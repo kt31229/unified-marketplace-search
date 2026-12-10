@@ -1,2 +1,5 @@
 #!/bin/sh
-npm run lint && npm run typecheck
+npm run lint && npm run typecheck || exit 1
+if git diff --cached --name-only -- vision_sidecar/ | grep -q .; then
+  npm run lint:vision || exit 1
+fi
