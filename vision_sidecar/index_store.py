@@ -56,6 +56,11 @@ def _tensor_keys(tensor_key: str) -> tuple[str, str]:
     return f"{tensor_key}__patch", f"{tensor_key}__lab"
 
 
+def _stage2_tensor_keys(tensor_key: str) -> tuple[str, str]:
+    """Return the (local_keypoints_key, local_descriptors_key) archive names."""
+    return f"{tensor_key}__lkp", f"{tensor_key}__ldesc"
+
+
 def _atomic_write(target_path: Path, write_fn: Callable[[Path], None]) -> None:
     """Write to a sibling temp path and atomically replace target_path, cleaning up on failure."""
     tmp_path = target_path.with_name(f"{target_path.name}.tmp")
@@ -90,6 +95,10 @@ class IndexedReferenceImage:
     masked: bool
     patch_features: np.ndarray
     lab_hist: np.ndarray
+    local_reliability: float = 0.0
+    local_keypoints: np.ndarray | None = None
+    local_descriptors: np.ndarray | None = None
+    local_image_size: tuple[int, int] = (0, 0)
 
     def to_manifest_record(self, tensor_key: str) -> dict[str, Any]:
         return {
@@ -101,6 +110,8 @@ class IndexedReferenceImage:
             "pipelineVersion": self.pipeline_version,
             "isSwatch": self.is_swatch,
             "masked": self.masked,
+            "localReliability": float(self.local_reliability),
+            "localImageSize": [int(self.local_image_size[0]), int(self.local_image_size[1])],
             "tensorKey": tensor_key,
         }
 
@@ -110,7 +121,12 @@ class IndexedReferenceImage:
         record: dict[str, Any],
         patch_features: np.ndarray,
         lab_hist: np.ndarray,
+        local_keypoints: np.ndarray,
+        local_descriptors: np.ndarray,
     ) -> IndexedReferenceImage:
+        raw_size = record["localImageSize"]
+        if not isinstance(raw_size, list) or len(raw_size) != 2:
+            raise ValueError("Invalid localImageSize in manifest record")
         return cls(
             id=str(record["id"]),
             target_id=str(record["targetId"]),
@@ -122,6 +138,10 @@ class IndexedReferenceImage:
             masked=bool(record["masked"]),
             patch_features=np.asarray(patch_features, dtype=np.float32),
             lab_hist=np.asarray(lab_hist, dtype=np.float32),
+            local_reliability=float(record["localReliability"]),
+            local_keypoints=np.asarray(local_keypoints, dtype=np.float32),
+            local_descriptors=np.asarray(local_descriptors, dtype=np.float32),
+            local_image_size=(int(raw_size[0]), int(raw_size[1])),
         )
 
 
@@ -169,13 +189,21 @@ class ReferenceIndexStore:
                     if not isinstance(tensor_key, str) or not tensor_key:
                         continue
                     patch_key, lab_key = _tensor_keys(tensor_key)
-                    if patch_key not in archive_keys or lab_key not in archive_keys:
+                    lkp_key, ldesc_key = _stage2_tensor_keys(tensor_key)
+                    if (
+                        patch_key not in archive_keys
+                        or lab_key not in archive_keys
+                        or lkp_key not in archive_keys
+                        or ldesc_key not in archive_keys
+                    ):
                         continue
                     try:
                         entry = IndexedReferenceImage.from_manifest_and_tensors(
                             rec,
                             archive[patch_key],
                             archive[lab_key],
+                            archive[lkp_key],
+                            archive[ldesc_key],
                         )
                         loaded[entry.relative_path] = entry
                     except Exception:
@@ -197,8 +225,21 @@ class ReferenceIndexStore:
             entry = self.entries[key]
             tensor_key = f"img_{idx}"
             patch_key, lab_key = _tensor_keys(tensor_key)
+            lkp_key, ldesc_key = _stage2_tensor_keys(tensor_key)
             tensors[patch_key] = np.asarray(entry.patch_features, dtype=np.float32)
             tensors[lab_key] = np.asarray(entry.lab_hist, dtype=np.float32)
+            lkp = (
+                entry.local_keypoints
+                if entry.local_keypoints is not None
+                else np.zeros((0, 2), dtype=np.float16)
+            )
+            ldesc = (
+                entry.local_descriptors
+                if entry.local_descriptors is not None
+                else np.zeros((0, 0), dtype=np.float16)
+            )
+            tensors[lkp_key] = np.asarray(lkp, dtype=np.float16)
+            tensors[ldesc_key] = np.asarray(ldesc, dtype=np.float16)
             manifest_images.append(entry.to_manifest_record(tensor_key))
 
         payload = {

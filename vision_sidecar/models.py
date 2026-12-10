@@ -9,9 +9,12 @@ from typing import Any, Protocol
 import numpy as np
 from PIL import Image
 
-PIPELINE_VERSION = "birefnet-dinov2-vitl14-reg-lab-v2"
+PIPELINE_VERSION = "birefnet-dinov2-vitl14-reg-lab-aliked-v3"
 BIREFNET_MODEL_ID = "ZhengPeng7/BiRefNet"
 DINOV2_MODEL_ID = "facebook/dinov2-with-registers-large"
+STAGE2_MATCHER_ALIKED = "ALIKED+LightGlue"
+ALIKED_MODEL_NAME = "aliked-n16"
+ALIKED_MAX_KEYPOINTS = 512
 
 
 class VisionModels(Protocol):
@@ -30,6 +33,22 @@ class VisionModels(Protocol):
         self, image: Image.Image, mask: np.ndarray | None = None
     ) -> np.ndarray:
         """Extract L2-normalized [N_patches, D] float32 foreground patch embeddings."""
+
+    def extract_local_features(
+        self, image: Image.Image
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Extract (keypoints [N, 2], descriptors [N, D], keypoint_scores [N]) in pixel coords."""
+
+    def match_local_features(
+        self,
+        query_keypoints: np.ndarray,
+        query_descriptors: np.ndarray,
+        query_size: tuple[int, int],
+        ref_keypoints: np.ndarray,
+        ref_descriptors: np.ndarray,
+        ref_size: tuple[int, int],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Match local features, returning (matches [M, 2] int32, scores [M] float32)."""
 
 
 def _get_model_dtype(model: Any) -> Any:
@@ -59,6 +78,9 @@ class RealModelLoader:
         self._birefnet: Any = None
         self._dinov2_processor: Any = None
         self._dinov2: Any = None
+        self._stage2_loaded = False
+        self._aliked: Any = None
+        self._lightglue: Any = None
 
     def _detect_device(self) -> None:
         if self._device is not None:
@@ -196,3 +218,89 @@ class RealModelLoader:
         norms = np.linalg.norm(patch_tokens, axis=1, keepdims=True)
         norms = np.where(norms > 1e-8, norms, 1.0)
         return (patch_tokens / norms).astype(np.float32)
+
+    def ensure_stage2_loaded(self) -> None:
+        """Lazily load ALIKED and LightGlue onto CUDA (with CPU fallback) in float32."""
+        if self._stage2_loaded:
+            return
+        self._detect_device()
+        import kornia.feature as KF
+        import torch
+
+        device_name = self._device or "cpu"
+        target_device = torch.device(device_name)
+        self._aliked = KF.ALIKED.from_pretrained(
+            ALIKED_MODEL_NAME,
+            max_num_keypoints=ALIKED_MAX_KEYPOINTS,
+            device=target_device,
+        )
+        self._lightglue = KF.LightGlue(features="aliked").to(target_device).eval()
+        self._stage2_loaded = True
+
+    def extract_local_features(
+        self, image: Image.Image
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Extract ALIKED keypoints, descriptors, and scores as float32 NumPy arrays."""
+        self.ensure_stage2_loaded()
+        import torch
+
+        rgb = image.convert("RGB")
+        arr = np.asarray(rgb, dtype=np.float32) / 255.0
+        chw = np.ascontiguousarray(arr.transpose(2, 0, 1))
+        tensor = torch.from_numpy(chw).unsqueeze(0).to(device=self._device, dtype=torch.float32)
+
+        with torch.no_grad():
+            feats = self._aliked(tensor)[0]
+
+        keypoints = feats.keypoints.detach().float().cpu().numpy().astype(np.float32)
+        descriptors = feats.descriptors.detach().float().cpu().numpy().astype(np.float32)
+        scores = feats.keypoint_scores.detach().float().cpu().numpy().astype(np.float32)
+        return keypoints, descriptors, scores
+
+    def match_local_features(
+        self,
+        query_keypoints: np.ndarray,
+        query_descriptors: np.ndarray,
+        query_size: tuple[int, int],
+        ref_keypoints: np.ndarray,
+        ref_descriptors: np.ndarray,
+        ref_size: tuple[int, int],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Match ALIKED keypoints/descriptors with LightGlue."""
+        if len(query_keypoints) == 0 or len(ref_keypoints) == 0:
+            return np.zeros((0, 2), dtype=np.int32), np.zeros((0,), dtype=np.float32)
+
+        self.ensure_stage2_loaded()
+        import torch
+
+        device = self._device or "cpu"
+
+        def _to_batch_tensor(arr: np.ndarray) -> Any:
+            return (
+                torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))
+                .unsqueeze(0)
+                .to(device=device, dtype=torch.float32)
+            )
+
+        kp0 = _to_batch_tensor(query_keypoints)
+        desc0 = _to_batch_tensor(query_descriptors)
+        size0 = torch.tensor(
+            [[float(query_size[0]), float(query_size[1])]], dtype=torch.float32, device=device
+        )
+
+        kp1 = _to_batch_tensor(ref_keypoints)
+        desc1 = _to_batch_tensor(ref_descriptors)
+        size1 = torch.tensor(
+            [[float(ref_size[0]), float(ref_size[1])]], dtype=torch.float32, device=device
+        )
+
+        data = {
+            "image0": {"keypoints": kp0, "descriptors": desc0, "image_size": size0},
+            "image1": {"keypoints": kp1, "descriptors": desc1, "image_size": size1},
+        }
+        with torch.no_grad():
+            out = self._lightglue(data)
+
+        matches = out["matches"][0].detach().cpu().numpy().astype(np.int32)
+        scores = out["scores"][0].detach().float().cpu().numpy().astype(np.float32)
+        return matches, scores
