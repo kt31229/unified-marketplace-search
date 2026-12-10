@@ -62,11 +62,64 @@ function runRuffFormat(pythonPath) {
 }
 
 function runRuffCheck(pythonPath) {
-  return runRuff(
+  const checkStatus = runRuff(
     pythonPath,
     ['check', '--config', 'vision_sidecar/pyproject.toml', 'vision_sidecar'],
     'lint',
   );
+  if (checkStatus !== 0) {
+    return checkStatus;
+  }
+  return runRuff(
+    pythonPath,
+    ['format', '--check', '--config', 'vision_sidecar/pyproject.toml', 'vision_sidecar'],
+    'format-check',
+  );
+}
+
+const MYPY_TARGETS = [
+  'vision_sidecar/models.py',
+  'vision_sidecar/pipeline.py',
+  'vision_sidecar/index_store.py',
+  'vision_sidecar/app.py',
+];
+
+function runMypyCheck(pythonPath) {
+  const mypyArgs = ['--config-file', 'vision_sidecar/pyproject.toml', ...MYPY_TARGETS];
+  if (hasModule(pythonPath, 'mypy')) {
+    const result = spawnSync(pythonPath, ['-m', 'mypy', ...mypyArgs], { stdio: 'inherit' });
+    return result.status ?? 1;
+  }
+  const uvResult = spawnSync(
+    'uv',
+    [
+      'run',
+      '--no-project',
+      '--with',
+      'mypy',
+      '--with',
+      'fastapi',
+      '--with',
+      'uvicorn',
+      '--with',
+      'pillow',
+      '--with',
+      'numpy',
+      '--with',
+      'pydantic',
+      'mypy',
+      ...mypyArgs,
+    ],
+    { stdio: 'inherit' },
+  );
+  if (uvResult.error) {
+    console.error(
+      'Failed to run vision_sidecar typecheck: neither a venv with mypy nor `uv` was found.',
+      uvResult.error.message,
+    );
+    return 1;
+  }
+  return uvResult.status ?? 1;
 }
 
 const formatOnly = process.argv.includes('--format');
@@ -78,8 +131,12 @@ if (formatOnly) {
 }
 
 const lintStatus = runRuffCheck(venvPython);
-if (lintStatus !== 0 || lintOnly) {
+if (lintStatus !== 0) {
   process.exit(lintStatus);
+}
+const mypyStatus = runMypyCheck(venvPython);
+if (mypyStatus !== 0 || lintOnly) {
+  process.exit(mypyStatus);
 }
 
 const pytestArgs = ['vision_sidecar/tests'];

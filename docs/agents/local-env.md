@@ -26,5 +26,5 @@ Non-obvious constraints for agents running in this Windows workspace.
 
 - Default read-only diff reviewers (such as `/code-review` subagents) to `Model: "flash"` to avoid `429 RESOURCE_EXHAUSTED` stalls when running parallel reviews.
 - Read-only review subagents can run `npm run lint`, `npm run typecheck`, and read-only `git`; leave `npm test`, `npm run build`, and `npm run test:vision` / `npm run lint:vision` to the parent agent (Vite/Vitest writes to `node_modules/.vite-temp/` and `dist/`, which fails with `EPERM` in the read-only sandbox, and the vision scripts invoke the external venv).
-- Inside a git worktree, read-only review subagents lack `BypassSandbox` and cannot run `git`; export the diff to `.scratch/review-diff.patch` before spawning them, pass that path in their prompt, and delete it after review.
+- Inside a git worktree, read-only review subagents lack `BypassSandbox` and cannot run `git`; create `.scratch/` if missing, run `git add -N <new-files>` so untracked files appear in the diff, export via `git diff HEAD --no-color --output .scratch/review-diff.patch`, pass that path in their prompt, and delete `.scratch/review-diff.patch` after review.
 

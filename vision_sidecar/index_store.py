@@ -66,7 +66,7 @@ def _semi_dense_tensor_key(tensor_key: str) -> str:
     return f"{tensor_key}__sdcrop"
 
 
-def _atomic_write(target_path: Path, write_fn: Callable[[Path], None]) -> None:
+def _atomic_write(target_path: Path, write_fn: Callable[[Path], Any]) -> None:
     """Write to a sibling temp path and atomically replace target_path, cleaning up on failure."""
     tmp_path = target_path.with_name(f"{target_path.name}.tmp")
     try:
@@ -269,7 +269,7 @@ class ReferenceIndexStore:
 
         def write_archive(tmp_path: Path) -> None:
             with tmp_path.open("wb") as fh:
-                np.savez(fh, **tensors)
+                np.savez(fh, **tensors)  # type: ignore[arg-type]
 
         _atomic_write(self.archive_file, write_archive)
         _atomic_write(
