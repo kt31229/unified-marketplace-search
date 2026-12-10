@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import struct
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -34,6 +35,8 @@ STAGE2_MIN_LOCAL_NEIGHBORS = 2
 STAGE2_TAU = 15.0
 STAGE2_LOCAL_WEIGHT = 0.35
 STAGE2_PAYLOAD_MAGIC = b"S2A1"
+STAGE2_SEMIDENSE_PAYLOAD_MAGIC = b"S2C1"
+STAGE2_MAX_CORRESPONDENCES = 1024
 
 
 @dataclass
@@ -54,6 +57,14 @@ class LocalFeatures:
     keypoints: np.ndarray
     descriptors: np.ndarray
     image_size: tuple[int, int]
+
+
+@dataclass
+class SemiDenseCrop:
+    """Compact Stage 2 semi-dense foreground crop and optional foreground mask."""
+
+    image: Image.Image
+    mask: np.ndarray | None
 
 
 def rgb_to_lab(rgb_uint8: np.ndarray) -> np.ndarray:
@@ -187,6 +198,14 @@ def prepare_stage2_crop(
     return resized_rgb, resized_mask
 
 
+def _foreground_point_mask(points: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Return a boolean mask selecting 2D (x, y) points that land on mask >= 0.5."""
+    h, w = mask.shape[:2]
+    xs = np.clip(np.rint(points[:, 0]).astype(np.int32), 0, w - 1)
+    ys = np.clip(np.rint(points[:, 1]).astype(np.int32), 0, h - 1)
+    return mask[ys, xs] >= 0.5
+
+
 def filter_keypoints_to_foreground(
     keypoints: np.ndarray,
     descriptors: np.ndarray,
@@ -196,11 +215,26 @@ def filter_keypoints_to_foreground(
     """Filter keypoints and descriptors strictly to foreground pixels (mask >= 0.5)."""
     if mask is None or len(keypoints) == 0:
         return keypoints, descriptors, keypoint_scores
-    h, w = mask.shape[:2]
-    xs = np.clip(np.rint(keypoints[:, 0]).astype(np.int32), 0, w - 1)
-    ys = np.clip(np.rint(keypoints[:, 1]).astype(np.int32), 0, h - 1)
-    keep = mask[ys, xs] >= 0.5
+    keep = _foreground_point_mask(keypoints, mask)
     return keypoints[keep], descriptors[keep], keypoint_scores[keep]
+
+
+def filter_correspondences_to_foreground(
+    kpts0: np.ndarray,
+    kpts1: np.ndarray,
+    scores: np.ndarray,
+    mask0: np.ndarray | None,
+    mask1: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Filter semi-dense correspondences strictly to foreground pixels (mask >= 0.5)."""
+    if len(kpts0) == 0:
+        return kpts0, kpts1, scores
+    keep = np.ones((len(kpts0),), dtype=bool)
+    if mask0 is not None:
+        keep &= _foreground_point_mask(kpts0, mask0)
+    if mask1 is not None:
+        keep &= _foreground_point_mask(kpts1, mask1)
+    return kpts0[keep], kpts1[keep], scores[keep]
 
 
 def compute_reference_reliability(
@@ -375,6 +409,62 @@ def decode_stage2_payload(payload_b64: str) -> LocalFeatures | None:
         return None
 
 
+def encode_semi_dense_crop_bytes(crop: SemiDenseCrop) -> bytes:
+    """Serialize a SemiDenseCrop (JPEG RGB + optional 1-bit PNG mask) into S2C1 binary bytes."""
+    rgb = crop.image.convert("RGB")
+    img_buf = io.BytesIO()
+    rgb.save(img_buf, format="JPEG", quality=85)
+    img_bytes = img_buf.getvalue()
+
+    mask_bytes = b""
+    if crop.mask is not None:
+        mask_u8 = (crop.mask >= 0.5).astype(np.uint8) * 255
+        mask_buf = io.BytesIO()
+        Image.fromarray(mask_u8, mode="L").save(mask_buf, format="PNG")
+        mask_bytes = mask_buf.getvalue()
+
+    w, h = rgb.size
+    header = struct.pack("<HHII", max(0, int(w)), max(0, int(h)), len(img_bytes), len(mask_bytes))
+    return STAGE2_SEMIDENSE_PAYLOAD_MAGIC + header + img_bytes + mask_bytes
+
+
+def decode_semi_dense_crop_bytes(raw: bytes) -> SemiDenseCrop | None:
+    """Deserialize S2C1 binary bytes into a SemiDenseCrop, or None if invalid."""
+    try:
+        magic_len = len(STAGE2_SEMIDENSE_PAYLOAD_MAGIC)
+        header_size = magic_len + 12
+        if len(raw) < header_size or raw[:magic_len] != STAGE2_SEMIDENSE_PAYLOAD_MAGIC:
+            return None
+        _w, _h, img_len, mask_len = struct.unpack("<HHII", raw[magic_len:header_size])
+        if len(raw) != header_size + img_len + mask_len:
+            return None
+        offset = header_size
+        with Image.open(io.BytesIO(raw[offset : offset + img_len])) as img:
+            rgb = img.convert("RGB").copy()
+        offset += img_len
+        mask: np.ndarray | None = None
+        if mask_len > 0:
+            with Image.open(io.BytesIO(raw[offset : offset + mask_len])) as mask_img:
+                mask = np.asarray(mask_img.convert("L"), dtype=np.float32) / 255.0
+        return SemiDenseCrop(image=rgb, mask=mask)
+    except Exception:
+        return None
+
+
+def encode_semi_dense_payload(crop: SemiDenseCrop) -> str:
+    """Encode a SemiDenseCrop as a base64 S2C1 session-cache payload."""
+    return base64.b64encode(encode_semi_dense_crop_bytes(crop)).decode("ascii")
+
+
+def decode_semi_dense_payload(payload_b64: str) -> SemiDenseCrop | None:
+    """Decode a base64 S2C1 payload into SemiDenseCrop, or None if invalid."""
+    try:
+        raw = base64.b64decode(payload_b64, validate=True)
+        return decode_semi_dense_crop_bytes(raw)
+    except Exception:
+        return None
+
+
 def should_bypass_mask(mask: np.ndarray, filename_or_path: str | None = None) -> bool:
     """Determine whether foreground masking should be bypassed (swatch override or full-frame)."""
     if is_swatch_filename(filename_or_path):
@@ -465,6 +555,53 @@ class VisionPipeline:
             ref_local.keypoints,
             query_local.image_size,
             ref_local.image_size,
+            matches,
+            scores,
+            tau=tau,
+        )
+
+    def extract_semi_dense_crop(
+        self, image: Image.Image, mask: np.ndarray | None, is_swatch: bool
+    ) -> SemiDenseCrop:
+        """Prepare foreground-cropped image and mask for semi-dense matching."""
+        cropped_img, cropped_mask = prepare_stage2_crop(image, mask, is_swatch)
+        return SemiDenseCrop(image=cropped_img, mask=cropped_mask)
+
+    def score_semi_dense_pair(
+        self,
+        matcher: str,
+        query_crop: SemiDenseCrop,
+        ref_crop: SemiDenseCrop,
+        *,
+        tau: float = STAGE2_TAU,
+    ) -> tuple[float, int]:
+        """Match semi-dense crops, filter to foreground, and score local consistency."""
+        kpts0, kpts1, scores = self.model_loader.match_semi_dense(
+            matcher, query_crop.image, ref_crop.image
+        )
+        kpts0, kpts1, scores = filter_correspondences_to_foreground(
+            kpts0, kpts1, scores, query_crop.mask, ref_crop.mask
+        )
+        if len(scores) == 0:
+            return 0.0, 0
+        conf_mask = scores >= STAGE2_MATCH_CONF_THRESHOLD
+        kpts0 = kpts0[conf_mask]
+        kpts1 = kpts1[conf_mask]
+        scores = scores[conf_mask]
+        if len(scores) > STAGE2_MAX_CORRESPONDENCES:
+            top_idx = np.argpartition(scores, -STAGE2_MAX_CORRESPONDENCES)[
+                -STAGE2_MAX_CORRESPONDENCES:
+            ]
+            kpts0 = kpts0[top_idx]
+            kpts1 = kpts1[top_idx]
+            scores = scores[top_idx]
+        idx = np.arange(len(kpts0), dtype=np.int32)
+        matches = np.column_stack([idx, idx]) if len(idx) > 0 else np.zeros((0, 2), dtype=np.int32)
+        return score_local_correspondences(
+            kpts0,
+            kpts1,
+            query_crop.image.size,
+            ref_crop.image.size,
             matches,
             scores,
             tau=tau,

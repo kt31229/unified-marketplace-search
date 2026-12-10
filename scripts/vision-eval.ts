@@ -2,10 +2,21 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveDataDir } from '../src/server/paths.ts';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+
+export type MatcherMode = 'none' | 'aliked_lightglue' | 'loftr' | 'efficientloftr';
+
+export const ALL_BENCHMARK_MATCHERS: readonly MatcherMode[] = [
+  'none',
+  'aliked_lightglue',
+  'loftr',
+  'efficientloftr',
+];
+
+const VALID_MATCHERS = new Set<string>(ALL_BENCHMARK_MATCHERS);
 
 export interface VisionEvalArgs {
   help: boolean;
@@ -14,12 +25,21 @@ export interface VisionEvalArgs {
   sidecarUrl: string | null;
   activeTargetIds: string[] | null;
   forceRebuild: boolean;
+  benchmark: boolean;
+  matchers: MatcherMode[] | null;
+  stage1Floor: number | null;
+  tau: number | null;
+  wLocal: number | null;
+  error: string | null;
 }
 
 export interface EvalMatchResult {
   score: number;
   patchScore: number;
   colorScore: number;
+  localScore?: number | null;
+  localMatcher?: string | null;
+  localMatchCount?: number | null;
   targetId: string;
   targetName: string;
   referenceImageId: string;
@@ -28,23 +48,55 @@ export interface EvalMatchResult {
   matchedPhotoIndex: number;
 }
 
-function printHelp(): void {
-  console.log(
+export interface EvalDiagnostics {
+  matcherMode: MatcherMode;
+  matcherName: string | null;
+  elapsedMs: number;
+  peakVramMb: number | null;
+  perListingLatencyMs: Record<string, number>;
+}
+
+export interface VisionEvalIo {
+  log: (line: string) => void;
+  error: (line: string) => void;
+}
+
+function printHelp(log: (line: string) => void): void {
+  log(
     [
       'Unified Marketplace Search — Local Visual Match Calibration CLI',
       '',
       'Usage:',
-      '  npm run vision:eval -- --photos=<dir> [--ref-dir=./reference_images] [--sidecar-url=http://127.0.0.1:8123]',
+      '  npm run vision:eval -- --photos=<dir> [--ref-dir=./reference_images] [--benchmark] [--matchers=none,aliked_lightglue,loftr,efficientloftr]',
       '',
       'Options:',
-      '  --photos=<dir>        Folder of local test photos to score (required)',
-      '  --ref-dir=<dir>       Reference Images directory (default: ./reference_images)',
-      '  --sidecar-url=<url>   Optional running sidecar URL (default: auto-spawn from local venv)',
-      '  --targets=<csv>       Optional comma-separated Reference Target IDs to filter',
-      '  --force-rebuild       Force rebuild of Reference Index before scoring',
-      '  --help, -h            Show this help message',
+      '  --photos=<dir>         Folder of local test photos to score (required)',
+      '  --ref-dir=<dir>        Reference Images directory (default: ./reference_images)',
+      '  --sidecar-url=<url>    Optional running sidecar URL (default: auto-spawn from local venv)',
+      '  --targets=<csv>        Optional comma-separated Reference Target IDs to filter',
+      '  --force-rebuild        Force rebuild of Reference Index before scoring',
+      '  --benchmark            Run side-by-side benchmark across Stage 1 and Stage 2 matchers',
+      '  --matchers=<csv>       Comma-separated matchers: none,aliked_lightglue,loftr,efficientloftr',
+      '  --stage1-floor=<num>   Override Stage 1 score floor for Stage 2 triggering',
+      '  --tau=<num>            Override Stage 2 saturation constant tau',
+      '  --w-local=<num>        Override Stage 2 local blend weight w_local',
+      '  --help, -h             Show this help message',
     ].join('\n'),
   );
+}
+
+function parseFiniteNumberFlag(
+  raw: string,
+  flagName: string,
+): { value: number | null; error: string | null } {
+  if (raw.length === 0) {
+    return { value: null, error: `Missing numeric value for ${flagName}` };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return { value: null, error: `Invalid numeric value for ${flagName}: "${raw}"` };
+  }
+  return { value: num, error: null };
 }
 
 export function parseVisionEvalArgs(argv: string[], cwd = process.cwd()): VisionEvalArgs {
@@ -54,6 +106,12 @@ export function parseVisionEvalArgs(argv: string[], cwd = process.cwd()): Vision
   let sidecarUrl: string | null = null;
   let activeTargetIds: string[] | null = null;
   let forceRebuild = false;
+  let benchmark = false;
+  let matchers: MatcherMode[] | null = null;
+  let stage1Floor: number | null = null;
+  let tau: number | null = null;
+  let wLocal: number | null = null;
+  let error: string | null = null;
 
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') {
@@ -78,10 +136,64 @@ export function parseVisionEvalArgs(argv: string[], cwd = process.cwd()): Vision
       activeTargetIds = parsed.length > 0 ? parsed : null;
     } else if (arg === '--force-rebuild') {
       forceRebuild = true;
+    } else if (arg === '--benchmark') {
+      benchmark = true;
+    } else if (arg.startsWith('--matchers=')) {
+      const raw = arg.slice('--matchers='.length).trim();
+      const parsed = raw
+        .split(',')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+      for (const m of parsed) {
+        if (!VALID_MATCHERS.has(m)) {
+          error = `Invalid matcher "${m}". Valid matchers: ${ALL_BENCHMARK_MATCHERS.join(', ')}`;
+          break;
+        }
+      }
+      if (!error) {
+        if (parsed.length === 0) {
+          error = `Missing matcher list for --matchers=. Valid matchers: ${ALL_BENCHMARK_MATCHERS.join(', ')}`;
+        } else {
+          benchmark = true;
+          matchers = parsed as MatcherMode[];
+        }
+      }
+    } else if (arg.startsWith('--stage1-floor=')) {
+      const res = parseFiniteNumberFlag(
+        arg.slice('--stage1-floor='.length).trim(),
+        '--stage1-floor',
+      );
+      if (res.error) error = res.error;
+      else stage1Floor = res.value;
+    } else if (arg.startsWith('--tau=')) {
+      const res = parseFiniteNumberFlag(arg.slice('--tau='.length).trim(), '--tau');
+      if (res.error) error = res.error;
+      else tau = res.value;
+    } else if (arg.startsWith('--w-local=')) {
+      const res = parseFiniteNumberFlag(arg.slice('--w-local='.length).trim(), '--w-local');
+      if (res.error) error = res.error;
+      else wLocal = res.value;
     }
   }
 
-  return { help, photosDir, refDir, sidecarUrl, activeTargetIds, forceRebuild };
+  if (benchmark && matchers === null && !error) {
+    matchers = [...ALL_BENCHMARK_MATCHERS];
+  }
+
+  return {
+    help,
+    photosDir,
+    refDir,
+    sidecarUrl,
+    activeTargetIds,
+    forceRebuild,
+    benchmark,
+    matchers,
+    stage1Floor,
+    tau,
+    wLocal,
+    error,
+  };
 }
 
 function collectImageFiles(dirPath: string): string[] {
@@ -144,26 +256,47 @@ async function waitForHealth(baseUrl: string, timeoutMs = 30_000): Promise<void>
   throw new Error(`Vision sidecar at ${baseUrl} did not become healthy within ${timeoutMs}ms`);
 }
 
-async function main(): Promise<number> {
-  const args = parseVisionEvalArgs(process.argv.slice(2));
+function formatScoreCell(score: number | null | undefined): string {
+  if (score === null || score === undefined) {
+    return '-';
+  }
+  return `${score.toFixed(3)} (${(score * 100).toFixed(1)}%)`;
+}
+
+function formatOptNumber(val: number | null | undefined, digits = 3): string {
+  if (val === null || val === undefined) {
+    return '-';
+  }
+  return val.toFixed(digits);
+}
+
+export async function runVisionEval(
+  args: VisionEvalArgs,
+  io: VisionEvalIo = { log: console.log, error: console.error },
+): Promise<number> {
+  if (args.error) {
+    io.error(args.error);
+    return 1;
+  }
+
   if (args.help) {
-    printHelp();
+    printHelp(io.log);
     return 0;
   }
 
   if (!args.photosDir) {
-    console.error('Missing required --photos=<dir> argument. Use --help for usage.');
+    io.error('Missing required --photos=<dir> argument. Use --help for usage.');
     return 1;
   }
 
   const photoFiles = collectImageFiles(args.photosDir);
   if (photoFiles.length === 0) {
-    console.error(`No image files found in ${args.photosDir}`);
+    io.error(`No image files found in ${args.photosDir}`);
     return 1;
   }
 
   if (!fs.existsSync(args.refDir)) {
-    console.error(`Reference directory does not exist: ${args.refDir}`);
+    io.error(`Reference directory does not exist: ${args.refDir}`);
     return 1;
   }
 
@@ -174,7 +307,7 @@ async function main(): Promise<number> {
     const dataDir = resolveDataDir({ env: process.env });
     const pythonExe = resolveVenvPythonPath(dataDir);
     if (!fs.existsSync(pythonExe)) {
-      console.error(
+      io.error(
         `Vision venv Python not found at ${pythonExe}. Run "npm run setup:vision" or pass --sidecar-url.`,
       );
       return 1;
@@ -207,10 +340,21 @@ async function main(): Promise<number> {
   }
 
   try {
+    const benchmarkMatchers = args.benchmark
+      ? (args.matchers ?? [...ALL_BENCHMARK_MATCHERS])
+      : null;
+    const includeSemiDenseCrop = Boolean(
+      benchmarkMatchers?.some((m) => m === 'loftr' || m === 'efficientloftr'),
+    );
+
     const indexRes = await fetch(`${baseUrl}/index`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ referenceDir: args.refDir, forceRebuild: args.forceRebuild }),
+      body: JSON.stringify({
+        referenceDir: args.refDir,
+        forceRebuild: args.forceRebuild,
+        includeSemiDenseCrop,
+      }),
     });
     if (!indexRes.ok) {
       throw new Error(`POST /index failed (${indexRes.status}): ${await indexRes.text()}`);
@@ -222,7 +366,7 @@ async function main(): Promise<number> {
       removedCount: number;
       targets: Array<{ id: string; name: string; imageCount: number }>;
     };
-    console.log(
+    io.log(
       `Indexed ${indexBody.totalImages} Reference Images across ${indexBody.targets.length} Reference Targets (indexed=${indexBody.indexedCount}, skipped=${indexBody.skippedCount}, removed=${indexBody.removedCount})`,
     );
 
@@ -241,6 +385,98 @@ async function main(): Promise<number> {
       };
     });
 
+    const baseScoreOverrides: Record<string, unknown> = {};
+    if (args.stage1Floor !== null) baseScoreOverrides.stage1Floor = args.stage1Floor;
+    if (args.tau !== null) baseScoreOverrides.stage2Tau = args.tau;
+    if (args.wLocal !== null) baseScoreOverrides.stage2LocalWeight = args.wLocal;
+
+    if (benchmarkMatchers) {
+      const runs: Array<{
+        matcher: MatcherMode;
+        results: Record<string, EvalMatchResult | null>;
+        diagnostics: EvalDiagnostics | null;
+      }> = [];
+
+      for (const matcher of benchmarkMatchers) {
+        const scoreRes = await fetch(`${baseUrl}/score`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            referenceDir: args.refDir,
+            activeTargetIds: args.activeTargetIds,
+            returnEmbeddings: false,
+            matcherMode: matcher,
+            includeDiagnostics: true,
+            ...baseScoreOverrides,
+            listings,
+          }),
+        });
+        if (!scoreRes.ok) {
+          throw new Error(
+            `POST /score (${matcher}) failed (${scoreRes.status}): ${await scoreRes.text()}`,
+          );
+        }
+        const scoreBody = (await scoreRes.json()) as {
+          results: Record<string, EvalMatchResult | null>;
+          diagnostics?: EvalDiagnostics;
+        };
+        runs.push({
+          matcher,
+          results: scoreBody.results,
+          diagnostics: scoreBody.diagnostics ?? null,
+        });
+      }
+
+      const sortedPhotos = listings
+        .map((entry) => {
+          const maxScore = Math.max(
+            ...runs.map((run) => run.results[entry.listingKey]?.score ?? -1),
+          );
+          return { photo: entry.listingKey, maxScore };
+        })
+        .sort((a, b) => b.maxScore - a.maxScore);
+
+      io.log('');
+      io.log(
+        'Photo | Matcher | Score | Patch | Color | Local | Matches | Latency (ms) | Peak VRAM (MB) | Reference Target',
+      );
+      io.log(
+        '------|---------|-------|-------|-------|-------|---------|--------------|----------------|-----------------',
+      );
+      for (const { photo } of sortedPhotos) {
+        for (const run of runs) {
+          const m = run.results[photo] ?? null;
+          const latencyMs = run.diagnostics?.perListingLatencyMs?.[photo];
+          const vramMb = run.diagnostics?.peakVramMb;
+          if (!m) {
+            io.log(
+              `${photo} | ${run.matcher} | N/A | N/A | N/A | - | - | ${formatOptNumber(latencyMs, 1)} | ${formatOptNumber(vramMb, 1)} | (no match)`,
+            );
+            continue;
+          }
+          io.log(
+            `${photo} | ${run.matcher} | ${formatScoreCell(m.score)} | ${m.patchScore.toFixed(3)} | ${m.colorScore.toFixed(3)} | ${formatOptNumber(m.localScore, 3)} | ${m.localMatchCount ?? '-'} | ${formatOptNumber(latencyMs, 1)} | ${formatOptNumber(vramMb, 1)} | ${m.targetName}`,
+          );
+        }
+      }
+
+      io.log('');
+      io.log('Matcher | Avg Score | Total (ms) | Peak VRAM (MB)');
+      io.log('--------|-----------|------------|---------------');
+      for (const run of runs) {
+        const scores = listings
+          .map((entry) => run.results[entry.listingKey]?.score)
+          .filter((s): s is number => typeof s === 'number');
+        const avgScore =
+          scores.length > 0 ? scores.reduce((acc, s) => acc + s, 0) / scores.length : null;
+        io.log(
+          `${run.matcher} | ${formatOptNumber(avgScore, 3)} | ${formatOptNumber(run.diagnostics?.elapsedMs, 1)} | ${formatOptNumber(run.diagnostics?.peakVramMb, 1)}`,
+        );
+      }
+
+      return 0;
+    }
+
     const scoreRes = await fetch(`${baseUrl}/score`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -248,6 +484,7 @@ async function main(): Promise<number> {
         referenceDir: args.refDir,
         activeTargetIds: args.activeTargetIds,
         returnEmbeddings: false,
+        ...baseScoreOverrides,
         listings,
       }),
     });
@@ -264,16 +501,16 @@ async function main(): Promise<number> {
     }));
     rows.sort((a, b) => (b.match?.score ?? -1) - (a.match?.score ?? -1));
 
-    console.log('');
-    console.log('Photo | Score | Patch | Color | Reference Target | Reference Image');
-    console.log('------|-------|-------|-------|------------------|----------------');
+    io.log('');
+    io.log('Photo | Score | Patch | Color | Reference Target | Reference Image');
+    io.log('------|-------|-------|-------|------------------|----------------');
     for (const row of rows) {
       if (!row.match) {
-        console.log(`${row.photo} | N/A | N/A | N/A | (no match) | -`);
+        io.log(`${row.photo} | N/A | N/A | N/A | (no match) | -`);
         continue;
       }
       const m = row.match;
-      console.log(
+      io.log(
         `${row.photo} | ${m.score.toFixed(3)} (${(m.score * 100).toFixed(1)}%) | ${m.patchScore.toFixed(3)} | ${m.colorScore.toFixed(3)} | ${m.targetName} | ${m.referenceImageRelativePath}`,
       );
     }
@@ -291,11 +528,17 @@ async function main(): Promise<number> {
   }
 }
 
-main()
-  .then((code) => {
-    process.exit(code);
-  })
-  .catch((err) => {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  });
+const isMainModule =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  runVisionEval(parseVisionEvalArgs(process.argv.slice(2)))
+    .then((code) => {
+      process.exit(code);
+    })
+    .catch((err) => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
+}

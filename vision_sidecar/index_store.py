@@ -61,6 +61,11 @@ def _stage2_tensor_keys(tensor_key: str) -> tuple[str, str]:
     return f"{tensor_key}__lkp", f"{tensor_key}__ldesc"
 
 
+def _semi_dense_tensor_key(tensor_key: str) -> str:
+    """Return the optional semi-dense crop archive name."""
+    return f"{tensor_key}__sdcrop"
+
+
 def _atomic_write(target_path: Path, write_fn: Callable[[Path], None]) -> None:
     """Write to a sibling temp path and atomically replace target_path, cleaning up on failure."""
     tmp_path = target_path.with_name(f"{target_path.name}.tmp")
@@ -99,6 +104,7 @@ class IndexedReferenceImage:
     local_keypoints: np.ndarray | None = None
     local_descriptors: np.ndarray | None = None
     local_image_size: tuple[int, int] = (0, 0)
+    semi_dense_crop: bytes | None = None
 
     def to_manifest_record(self, tensor_key: str) -> dict[str, Any]:
         return {
@@ -123,6 +129,7 @@ class IndexedReferenceImage:
         lab_hist: np.ndarray,
         local_keypoints: np.ndarray,
         local_descriptors: np.ndarray,
+        semi_dense_crop: bytes | None = None,
     ) -> IndexedReferenceImage:
         raw_size = record["localImageSize"]
         if not isinstance(raw_size, list) or len(raw_size) != 2:
@@ -142,6 +149,7 @@ class IndexedReferenceImage:
             local_keypoints=np.asarray(local_keypoints, dtype=np.float32),
             local_descriptors=np.asarray(local_descriptors, dtype=np.float32),
             local_image_size=(int(raw_size[0]), int(raw_size[1])),
+            semi_dense_crop=semi_dense_crop,
         )
 
 
@@ -198,12 +206,17 @@ class ReferenceIndexStore:
                     ):
                         continue
                     try:
+                        sd_key = _semi_dense_tensor_key(tensor_key)
+                        sd_crop = (
+                            bytes(archive[sd_key].tobytes()) if sd_key in archive_keys else None
+                        )
                         entry = IndexedReferenceImage.from_manifest_and_tensors(
                             rec,
                             archive[patch_key],
                             archive[lab_key],
                             archive[lkp_key],
                             archive[ldesc_key],
+                            semi_dense_crop=sd_crop,
                         )
                         loaded[entry.relative_path] = entry
                     except Exception:
@@ -240,6 +253,10 @@ class ReferenceIndexStore:
             )
             tensors[lkp_key] = np.asarray(lkp, dtype=np.float16)
             tensors[ldesc_key] = np.asarray(ldesc, dtype=np.float16)
+            if entry.semi_dense_crop is not None:
+                tensors[_semi_dense_tensor_key(tensor_key)] = np.frombuffer(
+                    entry.semi_dense_crop, dtype=np.uint8
+                )
             manifest_images.append(entry.to_manifest_record(tensor_key))
 
         payload = {
