@@ -20,7 +20,7 @@ Non-obvious constraints for agents running in this Windows workspace.
 - Run live marketplace checks via `npm run smoke:live` with `UMS_DATA_DIR` pointed at a temporary directory so user profiles and SQLite state stay untouched.
 - Place temporary `npx tsx` or `patchright` diagnostic scripts that import workspace packages (`patchright`, `src/...`) under the gitignored `.scratch/` directory at the repo root instead of inline PowerShell `-e` strings so Node resolves workspace `node_modules` cleanly.
 - Launch headless Chrome UI probes via `patchright` with `{ channel: 'chrome', headless: true }` and `BypassSandbox: true` (bundled `chrome-headless-shell` is not installed).
-- Run `npm run format` before `npm run check` after multi-file edits to avoid Biome formatting round-trips, and `npm run format:vision` after Python edits in `vision_sidecar/` to avoid Ruff round-trips.
+- Run `npm run format` then `npm run check` after multi-file edits (`npm run check` already runs `lint`, `typecheck`, `test`, and `build`, so do not run `npm test` or `npm run build` separately alongside it), and `npm run format:vision` after Python edits in `vision_sidecar/` to avoid Ruff round-trips.
 
 ## Subagent Reviews
 
