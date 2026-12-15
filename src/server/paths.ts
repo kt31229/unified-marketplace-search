@@ -76,6 +76,10 @@ export function getVisionHfCacheDir(dataDir: string): string {
   return path.join(getVisionDir(dataDir), 'hf-cache');
 }
 
+export function getVisionTorchCacheDir(dataDir: string): string {
+  return path.join(getVisionDir(dataDir), 'torch-cache');
+}
+
 export function ensureBaseDirectories(dataDir: string): void {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(getThumbnailsDir(dataDir), { recursive: true });

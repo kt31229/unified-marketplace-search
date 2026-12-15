@@ -466,10 +466,12 @@ def test_index_persists_tensors_in_binary_npz_and_keeps_json_manifest_compact(
 
     with np.load(archive_file) as archive:
         tensor_keys = [k for k in archive.files if not k.startswith("__")]
-        assert len(tensor_keys) == 8
+        assert len(tensor_keys) == 10
         for key in tensor_keys:
             if key.endswith("__lkp") or key.endswith("__ldesc"):
                 assert archive[key].dtype == np.float16
+            elif key.endswith("__sdcrop"):
+                assert archive[key].dtype == np.uint8
             else:
                 assert archive[key].dtype == np.float32
 

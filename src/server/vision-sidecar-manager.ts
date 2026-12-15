@@ -4,7 +4,7 @@ import net from 'node:net';
 import type { VisionSidecarStatus, VisualIndexSummary } from '../shared/index.ts';
 import type { ClockFn, FetchLike } from './adapters/types.ts';
 import type { TimerScheduler } from './browser-session-manager.ts';
-import { getVisionHfCacheDir, getVisionVenvPythonPath } from './paths.ts';
+import { getVisionHfCacheDir, getVisionTorchCacheDir, getVisionVenvPythonPath } from './paths.ts';
 
 export const DEFAULT_SIDECAR_IDLE_TIMEOUT_MINUTES = 15;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -330,7 +330,9 @@ export function createDefaultVisionSidecarTransport(): VisionSidecarTransport {
       const port = await allocateLoopbackPort();
       const baseUrl = `http://127.0.0.1:${port}`;
       const hfCacheDir = getVisionHfCacheDir(dataDir);
+      const torchCacheDir = getVisionTorchCacheDir(dataDir);
       fs.mkdirSync(hfCacheDir, { recursive: true });
+      fs.mkdirSync(torchCacheDir, { recursive: true });
 
       const child = spawn(
         pythonPath,
@@ -348,6 +350,7 @@ export function createDefaultVisionSidecarTransport(): VisionSidecarTransport {
           env: {
             ...process.env,
             HF_HOME: hfCacheDir,
+            TORCH_HOME: torchCacheDir,
             UMS_ALLOW_SELF_SIGTERM: '1',
           },
           stdio: ['ignore', 'pipe', 'pipe'],

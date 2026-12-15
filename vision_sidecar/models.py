@@ -9,7 +9,7 @@ from typing import Any, Protocol
 import numpy as np
 from PIL import Image
 
-PIPELINE_VERSION = "birefnet-dinov2-vitl14-reg-lab-aliked-v3"
+PIPELINE_VERSION = "birefnet-dinov2-vitl14-reg-lab-efficientloftr-v4"
 BIREFNET_MODEL_ID = "ZhengPeng7/BiRefNet"
 DINOV2_MODEL_ID = "facebook/dinov2-with-registers-large"
 STAGE2_MATCHER_ALIKED = "ALIKED+LightGlue"
@@ -19,6 +19,8 @@ STAGE2_MATCHER_MODE_NONE = "none"
 STAGE2_MATCHER_MODE_ALIKED = "aliked_lightglue"
 STAGE2_MATCHER_MODE_LOFTR = "loftr"
 STAGE2_MATCHER_MODE_EFFICIENTLOFTR = "efficientloftr"
+DEFAULT_STAGE2_MATCHER_MODE = STAGE2_MATCHER_MODE_EFFICIENTLOFTR
+DEFAULT_STAGE2_MATCHER_NAME = STAGE2_MATCHER_EFFICIENTLOFTR
 MATCHER_MODE_DISPLAY_NAMES: dict[str, str | None] = {
     STAGE2_MATCHER_MODE_NONE: None,
     STAGE2_MATCHER_MODE_ALIKED: STAGE2_MATCHER_ALIKED,

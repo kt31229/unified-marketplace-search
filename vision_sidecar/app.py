@@ -30,10 +30,10 @@ from vision_sidecar.index_store import (
     resolve_index_path,
 )
 from vision_sidecar.models import (
+    DEFAULT_STAGE2_MATCHER_MODE,
+    DEFAULT_STAGE2_MATCHER_NAME,
     MATCHER_MODE_DISPLAY_NAMES,
     PIPELINE_VERSION,
-    STAGE2_MATCHER_ALIKED,
-    STAGE2_MATCHER_MODE_ALIKED,
     STAGE2_MATCHER_MODE_EFFICIENTLOFTR,
     STAGE2_MATCHER_MODE_LOFTR,
     STAGE2_MATCHER_MODE_NONE,
@@ -64,7 +64,7 @@ MatcherMode = Literal["none", "aliked_lightglue", "loftr", "efficientloftr"]
 class IndexRequest(BaseModel):
     referenceDir: str
     forceRebuild: bool = False
-    includeSemiDenseCrop: bool = False
+    includeSemiDenseCrop: bool = True
 
 
 class PrecomputedEmbedding(BaseModel):
@@ -114,7 +114,7 @@ def _build_match_payload(
     local_match_count: int | None,
     ref: IndexedReferenceImage,
     photo: ScorePhotoInput,
-    local_matcher: str | None = STAGE2_MATCHER_ALIKED,
+    local_matcher: str | None = DEFAULT_STAGE2_MATCHER_NAME,
 ) -> dict[str, object]:
     return {
         "score": score,
@@ -350,7 +350,7 @@ def create_app(
         stage2_w_local = (
             STAGE2_LOCAL_WEIGHT if req.stage2LocalWeight is None else float(req.stage2LocalWeight)
         )
-        matcher_mode = req.matcherMode or STAGE2_MATCHER_MODE_ALIKED
+        matcher_mode = req.matcherMode or DEFAULT_STAGE2_MATCHER_MODE
         matcher_display_name = MATCHER_MODE_DISPLAY_NAMES[matcher_mode]
         is_semi_dense = matcher_mode in (
             STAGE2_MATCHER_MODE_LOFTR,
@@ -454,7 +454,6 @@ def create_app(
                 candidates = select_stage2_candidates(
                     stage1_ranked, lambda item: item.ref.target_id
                 )
-                candidate_ids = {c.ref.id for c in candidates}
                 needs_local = any(c.ref.local_reliability > 0.0 for c in candidates)
 
                 if is_semi_dense:
@@ -499,13 +498,13 @@ def create_app(
                             ),
                         }
 
-                for cand in stage1_ranked:
+                for cand in candidates:
                     ref = cand.ref
                     local_score: float | None = None
                     local_match_count: int | None = None
                     final_score = cand.score
 
-                    if ref.id in candidate_ids and ref.local_reliability > 0.0:
+                    if ref.local_reliability > 0.0:
                         if is_semi_dense:
                             ref_crop = (
                                 decode_semi_dense_crop_bytes(ref.semi_dense_crop)

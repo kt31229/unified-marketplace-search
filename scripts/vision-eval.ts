@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveDataDir } from '../src/server/paths.ts';
+import {
+  getVisionHfCacheDir,
+  getVisionTorchCacheDir,
+  resolveDataDir,
+} from '../src/server/paths.ts';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
 
@@ -314,7 +318,10 @@ export async function runVisionEval(
     }
     const port = await getFreePort();
     baseUrl = `http://127.0.0.1:${port}`;
-    const hfCacheDir = path.join(dataDir, 'vision', 'hf-cache');
+    const hfCacheDir = getVisionHfCacheDir(dataDir);
+    const torchCacheDir = getVisionTorchCacheDir(dataDir);
+    fs.mkdirSync(hfCacheDir, { recursive: true });
+    fs.mkdirSync(torchCacheDir, { recursive: true });
     spawnedProc = spawn(
       pythonExe,
       [
@@ -332,6 +339,7 @@ export async function runVisionEval(
         env: {
           ...process.env,
           HF_HOME: process.env.HF_HOME || hfCacheDir,
+          TORCH_HOME: process.env.TORCH_HOME || torchCacheDir,
           UMS_HF_CACHE_DIR: process.env.UMS_HF_CACHE_DIR || hfCacheDir,
         },
       },
@@ -343,9 +351,8 @@ export async function runVisionEval(
     const benchmarkMatchers = args.benchmark
       ? (args.matchers ?? [...ALL_BENCHMARK_MATCHERS])
       : null;
-    const includeSemiDenseCrop = Boolean(
-      benchmarkMatchers?.some((m) => m === 'loftr' || m === 'efficientloftr'),
-    );
+    const includeSemiDenseCrop =
+      !benchmarkMatchers || benchmarkMatchers.some((m) => m === 'loftr' || m === 'efficientloftr');
 
     const indexRes = await fetch(`${baseUrl}/index`, {
       method: 'POST',

@@ -233,6 +233,7 @@ def test_stage2_gating_floor_and_texture_bypass(tmp_path: Path) -> None:
         json={
             "referenceDir": str(ref_dir),
             "activeTargetIds": ["dino"],
+            "matcherMode": "aliked_lightglue",
             "returnEmbeddings": True,
             "listings": [
                 {
@@ -267,6 +268,7 @@ def test_stage2_gating_floor_and_texture_bypass(tmp_path: Path) -> None:
         json={
             "referenceDir": str(ref_dir),
             "activeTargetIds": ["plaid"],
+            "matcherMode": "aliked_lightglue",
             "listings": [
                 {
                     "listingKey": "ebay:tex",
@@ -311,6 +313,7 @@ def test_stage2_candidate_budget_top5_spanning_top3_targets(tmp_path: Path) -> N
         "/score",
         json={
             "referenceDir": str(ref_dir),
+            "matcherMode": "aliked_lightglue",
             "listings": [
                 {
                     "listingKey": "ebay:budget",
@@ -405,6 +408,8 @@ def test_stage2_nonrigid_promotes_true_match_and_demotes_false_positive_and_cach
         "/score",
         json={
             "referenceDir": str(ref_dir),
+            "matcherMode": "aliked_lightglue",
+            "stage2Tau": 15.0,
             "returnEmbeddings": True,
             "listings": [
                 {
@@ -454,6 +459,8 @@ def test_stage2_nonrigid_promotes_true_match_and_demotes_false_positive_and_cach
         "/score",
         json={
             "referenceDir": str(ref_dir),
+            "matcherMode": "aliked_lightglue",
+            "stage2Tau": 15.0,
             "listings": [
                 {
                     "listingKey": "ebay:true",
@@ -471,3 +478,90 @@ def test_stage2_nonrigid_promotes_true_match_and_demotes_false_positive_and_cach
     assert rescore_res.status_code == 200
     assert loader.local_extract_calls == extract_calls_before
     assert rescore_res.json()["results"]["ebay:true"] == true_match
+
+
+def test_stage2_demoted_shortlist_not_overridden_by_unevaluated_reference(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "data"
+    ref_dir = tmp_path / "reference_images"
+    for idx in range(7):
+        make_garment_on_white_png(
+            ref_dir / f"target-{idx}" / "ref.png",
+            garment_color=(120, 140, 160),
+            size=(64, 64),
+        )
+
+    class ZeroMatchShortlistStubLoader(StubModelLoader):
+        def extract_patch_embeddings(
+            self, image: Image.Image, mask: np.ndarray | None = None
+        ) -> np.ndarray:
+            self.embed_calls += 1
+            arr = np.asarray(image.convert("RGB"), dtype=np.float32)
+            h, w, _ = arr.shape
+            center_r = float(arr[h // 2, w // 2, 0])
+            # Query has slightly rotated embedding so Stage 1 ~0.88 (well above 0.60, below 1.0)
+            if center_r >= 190.0:
+                base = np.array([0.88, 0.47, 0.0, 0.0], dtype=np.float32)
+            else:
+                base = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            return np.tile(base / np.linalg.norm(base), (8, 1)).astype(np.float32)
+
+        def extract_local_features(
+            self, image: Image.Image
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            self.local_extract_calls += 1
+            w, h = image.size
+            n = 64
+            xs = np.linspace(0.2 * w, 0.8 * w, n)
+            ys = np.linspace(0.2 * h, 0.8 * h, n)
+            kps = np.stack([xs, ys], axis=1).astype(np.float32)
+            descs = np.eye(n, dtype=np.float32)
+            return kps, descs, np.full((n,), 0.9, dtype=np.float32)
+
+        def match_local_features(
+            self,
+            query_keypoints: np.ndarray,
+            query_descriptors: np.ndarray,
+            query_size: tuple[int, int],
+            ref_keypoints: np.ndarray,
+            ref_descriptors: np.ndarray,
+            ref_size: tuple[int, int],
+        ) -> tuple[np.ndarray, np.ndarray]:
+            self.local_match_calls += 1
+            return np.zeros((0, 2), dtype=np.int32), np.zeros((0,), dtype=np.float32)
+
+    loader = ZeroMatchShortlistStubLoader()
+    client = TestClient(create_app(model_loader=loader, data_dir=data_dir))
+    assert client.post("/index", json={"referenceDir": str(ref_dir)}).status_code == 200
+
+    query_img = Image.new("RGB", (64, 64), (255, 255, 255))
+    arr_q = np.asarray(query_img, dtype=np.uint8).copy()
+    arr_q[16:48, 16:48] = (200, 140, 160)
+    query_b64 = encode_image_base64(Image.fromarray(arr_q, mode="RGB"))
+
+    res = client.post(
+        "/score",
+        json={
+            "referenceDir": str(ref_dir),
+            "matcherMode": "aliked_lightglue",
+            "listings": [
+                {
+                    "listingKey": "ebay:shortlist-neg",
+                    "photos": [
+                        {
+                            "photoIndex": 0,
+                            "photoUrl": "https://img.example.com/neg.png",
+                            "imageBase64": query_b64,
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    match = res.json()["results"]["ebay:shortlist-neg"]
+    assert loader.local_match_calls == 5
+    assert match["localScore"] == 0.0
+    assert match["localMatchCount"] == 0
+    assert match["score"] < 0.65

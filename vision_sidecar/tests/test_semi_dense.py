@@ -329,7 +329,7 @@ def test_score_matcher_mode_overrides_stage1_floor_and_diagnostics(tmp_path: Pat
     client = TestClient(create_app(model_loader=loader, data_dir=data_dir))
     assert client.post("/index", json={"referenceDir": str(ref_dir)}).status_code == 200
     with np.load(data_dir / "vision" / "reference-index.npz") as archive:
-        assert not any(k.endswith("__sdcrop") for k in archive.files)
+        assert any(k.endswith("__sdcrop") for k in archive.files)
 
     with Image.open(ref_dir / "dino" / "ref.png") as q_img:
         q_b64 = encode_image_base64(q_img.copy())
@@ -359,8 +359,12 @@ def test_score_matcher_mode_overrides_stage1_floor_and_diagnostics(tmp_path: Pat
     assert res_default.status_code == 200
     body_default = res_default.json()
     assert "diagnostics" not in body_default
-    assert body_default["results"]["ebay:1"]["localMatcher"] == "ALIKED+LightGlue"
+    assert body_default["results"]["ebay:1"]["localMatcher"] == "EfficientLoFTR"
     assert body_default["results"]["ebay:1"]["localScore"] is not None
+
+    res_aliked = _post_score({"matcherMode": "aliked_lightglue"})
+    assert res_aliked.status_code == 200
+    assert res_aliked.json()["results"]["ebay:1"]["localMatcher"] == "ALIKED+LightGlue"
 
     match_calls_before = loader.local_match_calls
     sd_calls_before = loader.semi_dense_match_calls
