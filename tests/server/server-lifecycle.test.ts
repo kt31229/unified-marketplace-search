@@ -49,8 +49,13 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
       '<!doctype html><html><body>UMS App</body></html>',
     );
     fs.writeFileSync(path.join(staticDir, 'assets', 'main.js'), 'console.log("ok");');
+    fs.writeFileSync(path.join(staticDir, 'favicon.svg'), '<svg></svg>');
+    fs.writeFileSync(path.join(staticDir, 'app-icon.ico'), 'ico');
 
     const exitSpy = vi.fn();
+    const openUrlSpy = vi.fn();
+    const openFolderSpy = vi.fn();
+    const teardownSpy = vi.fn();
     const running = await startServer({
       port: 0,
       dataDir,
@@ -58,8 +63,11 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
       env: {},
       exitProcess: exitSpy,
       registerSignalHandlers: false,
+      openUrl: openUrlSpy,
+      openFolder: openFolderSpy,
     });
     runningServers.push(running);
+    running.registerTeardown(teardownSpy);
 
     const addr = running.server.address() as AddressInfo;
     expect(addr.address).toBe('127.0.0.1');
@@ -70,6 +78,26 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
     expect(healthRes.status).toBe(200);
     expect(await healthRes.json()).toEqual({ ok: true, bindHost: '127.0.0.1' });
 
+    const openAppRes = await fetch(`${baseUrl}/api/system/open-app`, { method: 'POST' });
+    expect(openAppRes.status).toBe(200);
+    expect(await openAppRes.json()).toEqual({ ok: true, url: baseUrl });
+    expect(openUrlSpy).toHaveBeenCalledWith(baseUrl);
+
+    const customRefDir = path.join(dataDir, 'custom-refs');
+    const updateSettingsRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { referenceImagesDir: customRefDir } }),
+    });
+    expect(updateSettingsRes.status).toBe(200);
+    const openRefsRes = await fetch(`${baseUrl}/api/system/open-references-folder`, {
+      method: 'POST',
+    });
+    expect(openRefsRes.status).toBe(200);
+    expect(await openRefsRes.json()).toEqual({ ok: true, path: customRefDir });
+    expect(fs.existsSync(customRefDir)).toBe(true);
+    expect(openFolderSpy).toHaveBeenCalledWith(customRefDir);
+
     const htmlRes = await fetch(`${baseUrl}/`);
     expect(htmlRes.status).toBe(200);
     expect(await htmlRes.text()).toContain('UMS App');
@@ -79,12 +107,21 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
     expect(assetRes.headers.get('content-type')).toContain('javascript');
     expect(await assetRes.text()).toContain('console.log("ok")');
 
+    const svgIconRes = await fetch(`${baseUrl}/favicon.svg`);
+    expect(svgIconRes.status).toBe(200);
+    expect(svgIconRes.headers.get('content-type')).toContain('image/svg+xml');
+
+    const icoIconRes = await fetch(`${baseUrl}/app-icon.ico`);
+    expect(icoIconRes.status).toBe(200);
+    expect(icoIconRes.headers.get('content-type')).toContain('image/x-icon');
+
     const shutdownRes = await fetch(`${baseUrl}/api/system/shutdown`, { method: 'POST' });
     expect(shutdownRes.status).toBe(200);
     expect(await shutdownRes.json()).toEqual({ ok: true, shuttingDown: true });
 
     // Wait briefly for deferred server close & exit hook
     await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(teardownSpy).toHaveBeenCalledTimes(1);
     expect(exitSpy).toHaveBeenCalledWith(0);
     runningServers.pop();
   });

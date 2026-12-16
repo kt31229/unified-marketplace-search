@@ -561,4 +561,85 @@ describe('Visual Matching tab, Reference Target gallery, and Settings configurat
     });
     expect(thresholdInput2).toHaveValue(95);
   });
+
+  it('displays Reference Image filename keyword guidance for swatch and texture on the Visual Matching tab', async () => {
+    const user = userEvent.setup();
+    const { fetchMock } = createWorkbenchFetchMock();
+
+    render(<App fetchImpl={fetchMock} />);
+
+    const nav = screen.getByRole('navigation', { name: 'Primary' });
+    await user.click(within(nav).getByRole('button', { name: /visual matching/i }));
+
+    const infoSection = await screen.findByRole('region', {
+      name: /reference image filename/i,
+    });
+    expect(within(infoSection).getAllByText(/^swatch$/).length).toBeGreaterThan(0);
+    expect(within(infoSection).getByText(/labeled and processed as swatches/i)).toBeInTheDocument();
+    expect(within(infoSection).getAllByText(/^texture$/).length).toBeGreaterThan(0);
+    expect(within(infoSection).getByText(/^textures$/)).toBeInTheDocument();
+    expect(within(infoSection).getByText(/labeled and processed as textures/i)).toBeInTheDocument();
+  });
+
+  it('displays texture count pill and Texture badge on *texture* Reference Images, including alongside Swatch', async () => {
+    const user = userEvent.setup();
+    const { fetchMock: baseFetch } = createWorkbenchFetchMock();
+    const customTargets: VisualTargetsResponse = {
+      referenceImagesDir: null,
+      resolvedReferenceImagesDir: 'C:\\workspace\\reference_images',
+      exists: true,
+      activeReferenceTargetIds: null,
+      targets: [
+        {
+          id: 'plaid-prints',
+          name: 'plaid-prints',
+          kind: 'directory',
+          imageCount: 2,
+          swatchCount: 1,
+          textureCount: 2,
+          images: [
+            {
+              id: 'plaid-prints/plaid-texture.jpg',
+              filename: 'plaid-texture.jpg',
+              relativePath: 'plaid-prints/plaid-texture.jpg',
+              isSwatch: false,
+              isTexture: true,
+              masked: false,
+            },
+            {
+              id: 'plaid-prints/swatch-textures.png',
+              filename: 'swatch-textures.png',
+              relativePath: 'plaid-prints/swatch-textures.png',
+              isSwatch: true,
+              isTexture: true,
+              masked: false,
+            },
+          ],
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/visual/targets' && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify(customTargets), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return baseFetch(input, init);
+    });
+
+    render(<App fetchImpl={fetchMock} />);
+
+    const nav = screen.getByRole('navigation', { name: 'Primary' });
+    await user.click(within(nav).getByRole('button', { name: /visual matching/i }));
+
+    const plaidCard = await screen.findByTestId('reference-target-plaid-prints');
+    expect(within(plaidCard).getByText(/2 textures/i)).toBeInTheDocument();
+    expect(within(plaidCard).getByText(/1 swatch/i)).toBeInTheDocument();
+    expect(within(plaidCard).getAllByText('Texture')).toHaveLength(2);
+    expect(within(plaidCard).getByText('Auto-mask')).toBeInTheDocument();
+    expect(within(plaidCard).getByText('Swatch')).toBeInTheDocument();
+  });
 });

@@ -6,8 +6,8 @@ Idempotent Windows setup script for the local Python 3.12 + PyTorch CUDA vision 
 Installs uv via winget if missing, provisions an isolated Python 3.12 virtual environment
 under %LOCALAPPDATA%\unified-marketplace-search\vision\venv (or $env:UMS_DATA_DIR\vision\venv)
 without modifying system Python or PATH, installs PyTorch CUDA (cu128) and vision_sidecar
-dependencies, pre-downloads BiRefNet and DINOv2-Large weights into hf-cache, and runs a
-CUDA self-check.
+dependencies, pre-downloads BiRefNet, DINOv2-Large, EfficientLoFTR, and ALIKED weights into
+hf-cache and torch-cache, and runs a CUDA self-check.
 #>
 
 [CmdletBinding()]
@@ -38,9 +38,11 @@ $visionDir = Join-Path $dataDir 'vision'
 $venvDir = Join-Path $visionDir 'venv'
 $venvPython = Join-Path $venvDir 'Scripts\python.exe'
 $hfCacheDir = Join-Path $visionDir 'hf-cache'
+$torchCacheDir = Join-Path $visionDir 'torch-cache'
 
 New-Item -ItemType Directory -Force -Path $visionDir | Out-Null
 New-Item -ItemType Directory -Force -Path $hfCacheDir | Out-Null
+New-Item -ItemType Directory -Force -Path $torchCacheDir | Out-Null
 
 Write-Host "==> Vision data directory: $visionDir"
 
@@ -108,14 +110,21 @@ if ($LASTEXITCODE -ne 0) {
   throw "vision_sidecar installation failed with exit code $LASTEXITCODE"
 }
 
-# 4. Pre-download BiRefNet and DINOv2-Large weights into hf-cache
-Write-Host "==> Pre-downloading BiRefNet and DINOv2-Large weights into $hfCacheDir..."
+# 4. Pre-download BiRefNet, DINOv2-Large, EfficientLoFTR, and ALIKED weights
+Write-Host "==> Pre-downloading vision model weights into $hfCacheDir and $torchCacheDir..."
 $env:HF_HOME = $hfCacheDir
 $env:UMS_HF_CACHE_DIR = $hfCacheDir
+$env:TORCH_HOME = $torchCacheDir
 
 $downloadScript = @'
 import os
-from transformers import AutoImageProcessor, AutoModel, AutoModelForImageSegmentation
+import kornia.feature as KF
+from transformers import (
+    AutoImageProcessor,
+    AutoModel,
+    AutoModelForImageSegmentation,
+    AutoModelForKeypointMatching,
+)
 
 cache_dir = os.environ["UMS_HF_CACHE_DIR"]
 print("Caching ZhengPeng7/BiRefNet...")
@@ -123,6 +132,12 @@ AutoModelForImageSegmentation.from_pretrained("ZhengPeng7/BiRefNet", trust_remot
 print("Caching facebook/dinov2-with-registers-large...")
 AutoImageProcessor.from_pretrained("facebook/dinov2-with-registers-large", cache_dir=cache_dir)
 AutoModel.from_pretrained("facebook/dinov2-with-registers-large", cache_dir=cache_dir)
+print("Caching zju-community/efficientloftr...")
+AutoImageProcessor.from_pretrained("zju-community/efficientloftr", cache_dir=cache_dir)
+AutoModelForKeypointMatching.from_pretrained("zju-community/efficientloftr", cache_dir=cache_dir)
+print("Caching kornia ALIKED (aliked-n16) and LightGlue into TORCH_HOME...")
+KF.ALIKED.from_pretrained("aliked-n16", max_num_keypoints=512, device="cpu")
+KF.LightGlue(features="aliked")
 print("Model weights cached successfully.")
 '@
 
@@ -151,7 +166,12 @@ loader = RealModelLoader(hf_cache_dir=os.environ["UMS_HF_CACHE_DIR"])
 sample = Image.new("RGB", (64, 64), (100, 140, 220))
 mask = loader.predict_foreground_mask(sample)
 patches = loader.extract_patch_embeddings(sample, mask)
-print(f"Model forward-pass OK: mask={mask.shape}, patches={patches.shape}")
+kps, descs, _ = loader.extract_local_features(sample)
+k0, k1, scores = loader.match_semi_dense("efficientloftr", sample, sample)
+print(
+    f"Model forward-pass OK: mask={mask.shape}, patches={patches.shape}, "
+    f"aliked_kpts={len(kps)}, efficientloftr_matches={len(scores)}"
+)
 '@
 
 $cudaCheckScript | & $venvPython -

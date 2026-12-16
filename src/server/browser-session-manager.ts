@@ -15,7 +15,7 @@ export const FOREGROUND_BROWSER_ARGS = [
   '--window-size=1280,900',
 ] as const;
 
-export const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 120_000;
+export const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 1_800_000;
 
 export const DEFAULT_MARKETPLACE_SESSION_URLS: Record<BrowserMarketplaceId, string> = {
   poshmark: 'https://poshmark.com',

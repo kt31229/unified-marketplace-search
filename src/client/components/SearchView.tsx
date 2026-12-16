@@ -130,6 +130,10 @@ export function SearchView({
     clampThresholdPercent(defaultVisualMatchThreshold),
   );
   const [visualStatusNotice, setVisualStatusNotice] = useState<VisualStatusNotice | null>(null);
+  const [isFooterInView, setIsFooterInView] = useState(true);
+  const footerRef = useRef<HTMLElement | null>(null);
+  const footerLoadMoreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const floatingLoadMoreBtnRef = useRef<HTMLButtonElement | null>(null);
   const hasAdjustedThresholdRef = useRef(false);
   const [visualPopoverOpen, setVisualPopoverOpen] = useState(false);
   const [isRescoring, setIsRescoring] = useState(false);
@@ -142,6 +146,33 @@ export function SearchView({
   const rescoreAbortRef = useRef<AbortController | null>(null);
   const visualMatchEnabledRef = useRef(visualMatchEnabled);
   visualMatchEnabledRef.current = visualMatchEnabled;
+
+  useEffect(() => {
+    if (!searchRunId || !footerRef.current || typeof IntersectionObserver === 'undefined') {
+      setIsFooterInView(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) {
+        return;
+      }
+      if (
+        entry.isIntersecting &&
+        floatingLoadMoreBtnRef.current &&
+        document.activeElement === floatingLoadMoreBtnRef.current &&
+        footerLoadMoreBtnRef.current &&
+        !footerLoadMoreBtnRef.current.disabled
+      ) {
+        footerLoadMoreBtnRef.current.focus({ preventScroll: true });
+      }
+      setIsFooterInView(entry.isIntersecting);
+    });
+
+    observer.observe(footerRef.current);
+    return () => observer.disconnect();
+  }, [searchRunId]);
 
   const refreshVisualTargetSummary = useCallback(() => {
     fetchImpl('/api/visual/targets')
@@ -1119,11 +1150,15 @@ export function SearchView({
             showVisualMatch={visualMatchEnabled}
           />
 
-          <footer className="panel-box flex flex-wrap items-center justify-between gap-3">
+          <footer
+            ref={footerRef}
+            className="panel-box flex flex-wrap items-center justify-between gap-3"
+          >
             <span className="text-xs text-slate-600 tabular">
               Showing {sortedListings.length} {sortedListings.length === 1 ? 'Listing' : 'Listings'}
             </span>
             <button
+              ref={footerLoadMoreBtnRef}
               type="button"
               disabled={!hasAnyMore || isLoadingMore || isStreaming}
               onClick={() => void handleLoadMore()}
@@ -1148,6 +1183,19 @@ export function SearchView({
         >
           +{pendingBuffer.length} new {pendingBuffer.length === 1 ? 'Listing' : 'Listings'} — Click
           to merge
+        </button>
+      )}
+
+      {Boolean(searchRunId) && !isFooterInView && !isStreaming && (hasAnyMore || isLoadingMore) && (
+        <button
+          ref={floatingLoadMoreBtnRef}
+          type="button"
+          className="floating-load-more-btn"
+          aria-label={isLoadingMore ? 'Loading more Listings' : 'Load more Listings'}
+          disabled={isLoadingMore || isStreaming}
+          onClick={() => void handleLoadMore()}
+        >
+          {isLoadingMore ? 'Loading more...' : 'Load more'}
         </button>
       )}
     </div>

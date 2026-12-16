@@ -9,6 +9,7 @@ import {
   getVisionDir,
   getVisionHfCacheDir,
   getVisionIndexPath,
+  getVisionTorchCacheDir,
   getVisionVenvDir,
   getVisionVenvPythonPath,
   resolveDataDir,
@@ -452,6 +453,7 @@ describe('createApp persistence and /api/settings', () => {
     expect(getVisionVenvDir(dataDir)).toBe(path.join(dataDir, 'vision', 'venv'));
     expect(getVisionIndexPath(dataDir)).toBe(path.join(dataDir, 'vision', 'reference-index.json'));
     expect(getVisionHfCacheDir(dataDir)).toBe(path.join(dataDir, 'vision', 'hf-cache'));
+    expect(getVisionTorchCacheDir(dataDir)).toBe(path.join(dataDir, 'vision', 'torch-cache'));
     expect(getVisionVenvPythonPath(dataDir, 'win32')).toBe(
       path.join(dataDir, 'vision', 'venv', 'Scripts', 'python.exe'),
     );

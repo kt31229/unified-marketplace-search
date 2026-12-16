@@ -3,6 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type AppInstance, createApp } from '../../src/server/app.ts';
+import {
+  ReferenceImageSchema,
+  ReferenceTargetSchema,
+  VisualIndexedImageStatusSchema,
+  VisualIndexedTargetSummarySchema,
+} from '../../src/shared/index.ts';
 
 const tempDirs: string[] = [];
 const activeApps: AppInstance[] = [];
@@ -205,6 +211,76 @@ describe('Reference Target library & safe Reference Image previews', () => {
         `/api/visual/reference-image?path=${encodeURIComponent('polar-bears/escape-link.png')}`,
       );
       expect(symlinkRes.status).toBe(400);
+    }
+  });
+
+  it('flags *texture* and *textures* filenames case-insensitively and computes textureCount on targets', async () => {
+    const dataDir = createTempDir();
+    const refDir = createTempDir('ums-texture-refs-');
+
+    const plaidDir = path.join(refDir, 'plaid-prints');
+    fs.mkdirSync(plaidDir, { recursive: true });
+    fs.writeFileSync(path.join(plaidDir, 'Red_TEXTURE_plaid.png'), TINY_PNG);
+    fs.writeFileSync(path.join(plaidDir, 'blue-textures-swatch.jpg'), TINY_JPG);
+    fs.writeFileSync(path.join(plaidDir, 'full-garment.png'), TINY_PNG);
+
+    // Loose root-level texture image
+    fs.writeFileSync(path.join(refDir, 'stripes_texture.webp'), TINY_PNG);
+
+    const instance = createApp({ dataDir, env: {} });
+    activeApps.push(instance);
+
+    await instance.app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { referenceImagesDir: refDir } }),
+    });
+
+    const targetsRes = await instance.app.request('/api/visual/targets');
+    expect(targetsRes.status).toBe(200);
+    const body = await targetsRes.json();
+
+    const plaidTarget = body.targets.find((t: { name: string }) => t.name === 'plaid-prints');
+    expect(plaidTarget).toBeDefined();
+    expect(plaidTarget.textureCount).toBe(2);
+    expect(plaidTarget.swatchCount).toBe(1);
+
+    const redTexture = plaidTarget.images.find(
+      (i: { filename: string }) => i.filename === 'Red_TEXTURE_plaid.png',
+    );
+    const blueTexturesSwatch = plaidTarget.images.find(
+      (i: { filename: string }) => i.filename === 'blue-textures-swatch.jpg',
+    );
+    const garment = plaidTarget.images.find(
+      (i: { filename: string }) => i.filename === 'full-garment.png',
+    );
+    expect(redTexture.isTexture).toBe(true);
+    expect(redTexture.isSwatch).toBe(false);
+    expect(blueTexturesSwatch.isTexture).toBe(true);
+    expect(blueTexturesSwatch.isSwatch).toBe(true);
+    expect(garment.isTexture).toBe(false);
+
+    const looseTarget = body.targets.find((t: { name: string }) => t.name === 'stripes_texture');
+    expect(looseTarget).toBeDefined();
+    expect(looseTarget.textureCount).toBe(1);
+    expect(looseTarget.images[0].isTexture).toBe(true);
+  });
+
+  it('keeps rescan summary schemas in parity with discovery metadata flags and counts', () => {
+    const discoveryImageFlags = Object.keys(ReferenceImageSchema.shape).filter(
+      (key) => key.startsWith('is') || key === 'masked',
+    );
+    const rescanImageKeys = new Set(Object.keys(VisualIndexedImageStatusSchema.shape));
+    for (const key of discoveryImageFlags) {
+      expect(rescanImageKeys.has(key)).toBe(true);
+    }
+
+    const discoveryTargetCounts = Object.keys(ReferenceTargetSchema.shape).filter((key) =>
+      key.endsWith('Count'),
+    );
+    const rescanTargetKeys = new Set(Object.keys(VisualIndexedTargetSummarySchema.shape));
+    for (const key of discoveryTargetCounts) {
+      expect(rescanTargetKeys.has(key)).toBe(true);
     }
   });
 });
