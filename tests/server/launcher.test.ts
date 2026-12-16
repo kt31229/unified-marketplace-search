@@ -2,6 +2,7 @@ import path from 'node:path';
 import { build } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import { runServerEntrypoint } from '../../src/server/index.ts';
+import { defaultOpenFolder } from '../../src/server/launch-helpers.ts';
 import { defaultOpenUrl, launchApp } from '../../src/server/launcher.ts';
 import type { RunningServer } from '../../src/server/server.ts';
 
@@ -84,6 +85,42 @@ describe('launchApp', () => {
     expect(unrefSpy).toHaveBeenCalledTimes(1);
     expect(openUrl).toHaveBeenCalledTimes(1);
     expect(openUrl).toHaveBeenCalledWith('http://127.0.0.1:4999');
+  });
+
+  it('forwards --no-tray to the spawned server when passed in argv', async () => {
+    let healthAttempts = 0;
+    const fetchImpl = vi.fn(async () => {
+      healthAttempts++;
+      if (healthAttempts < 2) {
+        throw new Error('ECONNREFUSED');
+      }
+      return new Response(JSON.stringify({ ok: true, bindHost: '127.0.0.1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const probePortOpen = vi.fn(async () => false);
+    const spawnServer = vi.fn(() => ({
+      pid: 12345,
+      exitedEarly: new Promise<number | null>(() => {}),
+      unref: vi.fn(),
+    }));
+    const openUrl = vi.fn(async () => {});
+
+    await launchApp({
+      argv: ['--no-tray'],
+      env: {},
+      serverEntryPath: 'C:/repo/dist/server/index.js',
+      fetchImpl,
+      probePortOpen,
+      spawnServer,
+      openUrl,
+    });
+
+    expect(spawnServer).toHaveBeenCalledWith('C:/repo/dist/server/index.js', {}, [
+      '--no-open',
+      '--no-tray',
+    ]);
   });
 
   it('rejects cleanly without spawning or opening if the port is already bound by a non-UMS process', async () => {
@@ -177,6 +214,7 @@ describe('runServerEntrypoint (npm start)', () => {
       } as RunningServer['appInstance'],
       port,
       url: `http://127.0.0.1:${port}`,
+      registerTeardown: vi.fn(),
       stop: vi.fn(async () => {}),
     };
   }
@@ -273,6 +311,47 @@ describe('runServerEntrypoint (npm start)', () => {
     expect(openUrl).not.toHaveBeenCalled();
   });
 
+  it('starts the tray on win32 when enabled and registers tray teardown on RunningServer', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    const teardowns: Array<() => Promise<void> | void> = [];
+    const fakeRunning = {
+      port: 4173,
+      url: 'http://127.0.0.1:4173',
+      appInstance: { dataDir: 'C:\\data' },
+      registerTeardown: vi.fn((hook: () => Promise<void> | void) => {
+        teardowns.push(hook);
+      }),
+      stop: vi.fn(async () => {}),
+    } as unknown as RunningServer;
+    const startServerImpl = vi.fn(async () => fakeRunning);
+    const stopTray = vi.fn();
+    const startTrayImpl = vi.fn(() => ({ stop: stopTray }));
+    const openUrl = vi.fn(async () => {});
+    const log = vi.fn();
+
+    await runServerEntrypoint({
+      argv: ['--no-open'],
+      env: {},
+      platform: 'win32',
+      fetchImpl,
+      startServerImpl,
+      startTrayImpl,
+      openUrl,
+      log,
+    });
+
+    expect(startTrayImpl).toHaveBeenCalledWith({
+      url: 'http://127.0.0.1:4173',
+      port: 4173,
+      dataDir: 'C:\\data',
+    });
+    expect(teardowns).toHaveLength(1);
+    await teardowns[0]?.();
+    expect(stopTray).toHaveBeenCalledTimes(1);
+  });
+
   it('does not bundle launcher.ts or launchApp into dist/server/index.js', async () => {
     const result = await build({
       entryPoints: [path.resolve(process.cwd(), 'src/server/index.ts')],
@@ -358,5 +437,41 @@ describe('defaultOpenUrl', () => {
       },
     );
     expect(unref).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('defaultOpenFolder', () => {
+  it('spawns explorer.exe on win32 with resolved path', async () => {
+    const unref = vi.fn();
+    const spawnImpl = vi.fn(() => ({ unref })) as unknown as NonNullable<
+      Parameters<typeof defaultOpenFolder>[2]
+    >['spawnImpl'];
+
+    await defaultOpenFolder('C:\\repo\\reference_images', 'win32', { spawnImpl });
+
+    expect(spawnImpl).toHaveBeenCalledWith('explorer.exe', ['C:\\repo\\reference_images'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    expect(unref).toHaveBeenCalledTimes(1);
+  });
+
+  it('spawns open on darwin and xdg-open on linux', async () => {
+    const unref = vi.fn();
+    const spawnImpl = vi.fn(() => ({ unref })) as unknown as NonNullable<
+      Parameters<typeof defaultOpenFolder>[2]
+    >['spawnImpl'];
+
+    await defaultOpenFolder('/tmp/refs', 'darwin', { spawnImpl });
+    expect(spawnImpl).toHaveBeenCalledWith('open', ['/tmp/refs'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+
+    await defaultOpenFolder('/tmp/refs', 'linux', { spawnImpl });
+    expect(spawnImpl).toHaveBeenCalledWith('xdg-open', ['/tmp/refs'], {
+      detached: true,
+      stdio: 'ignore',
+    });
   });
 });

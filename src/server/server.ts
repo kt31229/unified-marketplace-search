@@ -27,6 +27,7 @@ export interface RunningServer {
   appInstance: AppInstance;
   port: number;
   url: string;
+  registerTeardown: (hook: () => Promise<void> | void) => void;
   stop: () => Promise<void>;
 }
 
@@ -40,6 +41,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   const registerSignals = options.registerSignalHandlers ?? true;
 
   let serverRef: ServerType | undefined;
+  let boundUrl = `http://${BIND_HOST}:${port}`;
   let stopped = false;
 
   const stop = async () => {
@@ -73,6 +75,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     onResetBrowserProfile: options.onResetBrowserProfile,
     isBrowserContextActive: options.isBrowserContextActive,
     verifyEbayCredentials: options.verifyEbayCredentials,
+    appUrl: () => boundUrl,
+    openUrl: options.openUrl,
+    openFolder: options.openFolder,
     onShutdown: () => {
       setTimeout(() => {
         void stop().then(() => exitProcess(0));
@@ -113,12 +118,14 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   serverRef = server;
   const address = server.address();
   const actualPort = typeof address === 'object' && address ? address.port : port;
+  boundUrl = `http://${BIND_HOST}:${actualPort}`;
 
   return {
     server,
     appInstance,
     port: actualPort,
-    url: `http://${BIND_HOST}:${actualPort}`,
+    url: boundUrl,
+    registerTeardown: (hook) => appInstance.registerTeardown(hook),
     stop,
   };
 }

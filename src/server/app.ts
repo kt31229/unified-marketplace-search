@@ -31,6 +31,7 @@ import { createPoshmarkAdapter } from './adapters/poshmark.ts';
 import type { ClockFn, FetchLike, MarketplaceAdapter, SleepFn } from './adapters/types.ts';
 import { BrowserSessionManager, type BrowserTransport } from './browser-session-manager.ts';
 import { type AppDatabase, openDatabase } from './db.ts';
+import { defaultOpenFolder, defaultOpenUrl } from './launch-helpers.ts';
 import { ensureBaseDirectories, getProfileDir, resolveDataDir } from './paths.ts';
 import { SearchOrchestrator } from './search-orchestrator.ts';
 import { type RawEbayCredentials, SecretsStore } from './secrets.ts';
@@ -73,6 +74,9 @@ export interface CreateAppDeps {
   visionSidecarTransport?: VisionSidecarTransport;
   visionSidecarManager?: VisionSidecarManager;
   onShutdown?: () => Promise<void> | void;
+  appUrl?: () => string;
+  openUrl?: (url: string) => Promise<void> | void;
+  openFolder?: (folderPath: string) => Promise<void> | void;
   onOpenBrowserSession?: (marketplace: BrowserMarketplaceId, url?: string) => Promise<void> | void;
   onResetBrowserProfile?: (marketplace: BrowserMarketplaceId) => Promise<void> | void;
   isBrowserContextActive?: (marketplace: BrowserMarketplaceId) => boolean;
@@ -741,6 +745,22 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
       marketplace,
       ...buildSettingsResponse(),
     });
+  });
+
+  app.post('/api/system/open-app', async (c) => {
+    const targetUrl = deps.appUrl ? deps.appUrl() : new URL(c.req.url).origin;
+    const openUrl = deps.openUrl ?? defaultOpenUrl;
+    await openUrl(targetUrl);
+    return c.json({ ok: true, url: targetUrl });
+  });
+
+  app.post('/api/system/open-references-folder', async (c) => {
+    const settings = database.settings.getSettings();
+    const resolvedDir = resolveReferenceImagesDir(settings.referenceImagesDir);
+    fs.mkdirSync(resolvedDir, { recursive: true });
+    const openFolder = deps.openFolder ?? defaultOpenFolder;
+    await openFolder(resolvedDir);
+    return c.json({ ok: true, path: resolvedDir });
   });
 
   app.post('/api/system/shutdown', async (c) => {

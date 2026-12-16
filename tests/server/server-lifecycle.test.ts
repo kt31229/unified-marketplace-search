@@ -51,6 +51,9 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
     fs.writeFileSync(path.join(staticDir, 'assets', 'main.js'), 'console.log("ok");');
 
     const exitSpy = vi.fn();
+    const openUrlSpy = vi.fn();
+    const openFolderSpy = vi.fn();
+    const teardownSpy = vi.fn();
     const running = await startServer({
       port: 0,
       dataDir,
@@ -58,8 +61,11 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
       env: {},
       exitProcess: exitSpy,
       registerSignalHandlers: false,
+      openUrl: openUrlSpy,
+      openFolder: openFolderSpy,
     });
     runningServers.push(running);
+    running.registerTeardown(teardownSpy);
 
     const addr = running.server.address() as AddressInfo;
     expect(addr.address).toBe('127.0.0.1');
@@ -69,6 +75,26 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
     const healthRes = await fetch(`${baseUrl}/api/health`);
     expect(healthRes.status).toBe(200);
     expect(await healthRes.json()).toEqual({ ok: true, bindHost: '127.0.0.1' });
+
+    const openAppRes = await fetch(`${baseUrl}/api/system/open-app`, { method: 'POST' });
+    expect(openAppRes.status).toBe(200);
+    expect(await openAppRes.json()).toEqual({ ok: true, url: baseUrl });
+    expect(openUrlSpy).toHaveBeenCalledWith(baseUrl);
+
+    const customRefDir = path.join(dataDir, 'custom-refs');
+    const updateSettingsRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { referenceImagesDir: customRefDir } }),
+    });
+    expect(updateSettingsRes.status).toBe(200);
+    const openRefsRes = await fetch(`${baseUrl}/api/system/open-references-folder`, {
+      method: 'POST',
+    });
+    expect(openRefsRes.status).toBe(200);
+    expect(await openRefsRes.json()).toEqual({ ok: true, path: customRefDir });
+    expect(fs.existsSync(customRefDir)).toBe(true);
+    expect(openFolderSpy).toHaveBeenCalledWith(customRefDir);
 
     const htmlRes = await fetch(`${baseUrl}/`);
     expect(htmlRes.status).toBe(200);
@@ -85,6 +111,7 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
 
     // Wait briefly for deferred server close & exit hook
     await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(teardownSpy).toHaveBeenCalledTimes(1);
     expect(exitSpy).toHaveBeenCalledWith(0);
     runningServers.pop();
   });
