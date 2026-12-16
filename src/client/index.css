@@ -708,7 +708,6 @@ dialog.ums-dialog::backdrop {
 
 .floating-load-more-btn:hover:not(:disabled) {
   background: var(--accent-soft);
-  border-color: var(--accent);
   color: var(--accent);
 }
 
