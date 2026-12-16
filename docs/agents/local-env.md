@@ -12,7 +12,7 @@ Non-obvious constraints for agents running in this Windows workspace.
 
 - Run `npm run check`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, and read-only `git` commands in the main repo inside the standard sandbox (`BypassSandbox: false`).
 - Inside a git worktree, `.git` points to the parent repo outside the worktree sandbox, so all `git` commands (including `git status` and `git diff`) require `BypassSandbox: true`.
-- Keep `BypassSandbox: true` limited to single, unchained commands that require host/network access: `git` write operations (`checkout`, `commit`, `merge`, `fetch`, `push`), `gh`, `npm ci` / `npm install`, `uv`, `npm run test:vision`, and provisioned Vision venv Python commands (`%LOCALAPPDATA%\unified-marketplace-search\vision\venv\Scripts\python.exe`).
+- Keep `BypassSandbox: true` limited to single, unchained commands that require host/network access: `git` write operations (`checkout`, `commit`, `merge`, `fetch`, `push`), `gh`, `npm ci` / `npm install`, `uv`, `npx.cmd -y modern-web-guidance@latest *`, `npm run test:vision`, and provisioned Vision venv Python commands (`%LOCALAPPDATA%\unified-marketplace-search\vision\venv\Scripts\python.exe`).
 
 ## Testing and Live Smoke Boundaries
 

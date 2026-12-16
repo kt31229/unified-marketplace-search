@@ -26,6 +26,10 @@ export function isSwatchFilename(filename: string): boolean {
   return filename.toLowerCase().includes('swatch');
 }
 
+export function isTextureFilename(filename: string): boolean {
+  return filename.toLowerCase().includes('texture');
+}
+
 export function resolveReferenceImagesDir(
   configuredDir: string | null | undefined,
   cwd: string = process.cwd(),
@@ -40,6 +44,7 @@ function buildReferenceImage(filename: string, relativePath: string): ReferenceI
     filename,
     relativePath,
     isSwatch: isSwatchFilename(filename),
+    isTexture: isTextureFilename(filename),
     masked: false,
   };
 }
@@ -90,6 +95,7 @@ export function discoverReferenceTargets(rootDir: string): {
         buildReferenceImage(child.name, `${entry.name}/${child.name}`),
       );
       const swatchCount = images.filter((img) => img.isSwatch).length;
+      const textureCount = images.filter((img) => img.isTexture).length;
 
       targets.push({
         id: entry.name,
@@ -97,6 +103,7 @@ export function discoverReferenceTargets(rootDir: string): {
         kind: 'directory',
         imageCount: images.length,
         swatchCount,
+        textureCount,
         images,
       });
     } else if (entry.isFile() && isSupportedReferenceImageExtension(entry.name)) {
@@ -107,6 +114,7 @@ export function discoverReferenceTargets(rootDir: string): {
         kind: 'file',
         imageCount: 1,
         swatchCount: image.isSwatch ? 1 : 0,
+        textureCount: image.isTexture ? 1 : 0,
         images: [image],
       });
     }

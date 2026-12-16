@@ -336,6 +336,7 @@ export const ReferenceImageSchema = z.object({
   filename: z.string().min(1),
   relativePath: z.string().min(1),
   isSwatch: z.boolean(),
+  isTexture: z.boolean().optional(),
   masked: z.boolean().default(false),
   sha256: z.string().optional(),
 });
@@ -348,6 +349,7 @@ export const ReferenceTargetSchema = z.object({
   kind: z.enum(['directory', 'file']),
   imageCount: z.number().int().nonnegative(),
   swatchCount: z.number().int().nonnegative(),
+  textureCount: z.number().int().nonnegative().optional(),
   images: z.array(ReferenceImageSchema),
 });
 
@@ -384,6 +386,7 @@ export const VisualIndexedImageStatusSchema = z.object({
   id: z.string(),
   relativePath: z.string(),
   isSwatch: z.boolean(),
+  isTexture: z.boolean().optional(),
   masked: z.boolean(),
 });
 
@@ -392,6 +395,7 @@ export const VisualIndexedTargetSummarySchema = z.object({
   name: z.string(),
   imageCount: z.number().int().nonnegative(),
   swatchCount: z.number().int().nonnegative(),
+  textureCount: z.number().int().nonnegative().optional(),
   images: z.array(VisualIndexedImageStatusSchema),
 });
 

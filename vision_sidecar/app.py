@@ -55,6 +55,7 @@ from vision_sidecar.pipeline import (
     encode_semi_dense_crop_bytes,
     encode_semi_dense_payload,
     encode_stage2_payload,
+    is_texture_filename,
     select_stage2_candidates,
 )
 
@@ -188,17 +189,22 @@ def _build_targets_summary(entries: list[IndexedReferenceImage]) -> list[dict[st
                 "name": entry.target_name,
                 "imageCount": 0,
                 "swatchCount": 0,
+                "textureCount": 0,
                 "images": [],
             }
             grouped[entry.target_id] = bucket
+        is_texture = is_texture_filename(entry.relative_path)
         bucket["imageCount"] += 1
         if entry.is_swatch:
             bucket["swatchCount"] += 1
+        if is_texture:
+            bucket["textureCount"] += 1
         bucket["images"].append(
             {
                 "id": entry.id,
                 "relativePath": entry.relative_path,
                 "isSwatch": entry.is_swatch,
+                "isTexture": is_texture,
                 "masked": entry.masked,
                 "sha256": entry.sha256,
                 "localReliability": round(entry.local_reliability, 4),
