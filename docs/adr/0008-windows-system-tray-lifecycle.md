@@ -14,6 +14,6 @@ Production launches on Windows (`start-ums.cmd` and `npm start`) spawn a server-
 
 - **Zero new dependencies:** PowerShell + .NET WinForms are built into Windows, preserving ADR-0002's zero-native-build runtime floor.
 - **Strict "tray icon == server running" invariant:** The tray script polls both a stop-sentinel file and the parent server PID, disposing its `NotifyIcon` automatically on **Quit**, in-app **Stop server**, `Ctrl+C`, or crash.
-- **Temporary visual icon:** Uses a GDI+-rendered magnifying-glass (`🔍`) icon (and matching favicon) until replaced by a dedicated `.ico` asset.
+- **Tray & webapp icon assets:** Uses committed `public/app-icon.ico` (16/32/48px) for the Windows tray `NotifyIcon` and `public/favicon.svg` for the webapp favicon.
 - **Detached lifecycle transitions:** **Restart** and **Rebuild** gracefully stop the current server (`POST /api/system/shutdown` with forced PID kill fallback), optionally run `npm run build`, and launch the replacement server detached with `--no-open` (returning the terminal prompt if originally started via `npm start`).
 - **Rebuild failure handling:** If `npm run build` fails during **Rebuild**, the full output is written to `<dataDir>/logs/last-rebuild-error.log`, a Windows balloon notification is shown, and the server stays stopped with no tray icon.

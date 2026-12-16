@@ -10,7 +10,8 @@ param(
   [string]$StopFile = '',
   [string]$NotifyTitle = 'Unified Marketplace Search',
   [string]$NotifyMessage = '',
-  [string]$LogFile = ''
+  [string]$LogFile = '',
+  [string]$IconPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -19,58 +20,28 @@ $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-if (-not ([System.Management.Automation.PSTypeName]'UmsNativeMethods').Type) {
-  Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
+function Get-TrayIcon {
+  $candidates = @()
+  if ($IconPath) { $candidates += $IconPath }
+  if ($RepoRoot) {
+    $candidates += (Join-Path $RepoRoot 'public\app-icon.ico')
+    $candidates += (Join-Path $RepoRoot 'dist\client\app-icon.ico')
+  }
 
-public static class UmsNativeMethods {
-  [DllImport("user32.dll", SetLastError = true)]
-  public static extern bool DestroyIcon(IntPtr hIcon);
-}
-'@
-}
-
-function New-MagnifyingGlassIcon {
-  try {
-    $bitmap = New-Object System.Drawing.Bitmap 32, 32
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-    $graphics.Clear([System.Drawing.Color]::Transparent)
-
-    $bgBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(245, 30, 41, 59))
-    $graphics.FillEllipse($bgBrush, 1, 1, 30, 30)
-
-    $font = New-Object System.Drawing.Font('Segoe UI Emoji', 15, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-    $fgBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::White)
-    $format = New-Object System.Drawing.StringFormat
-    $format.Alignment = [System.Drawing.StringAlignment]::Center
-    $format.LineAlignment = [System.Drawing.StringAlignment]::Center
-
-    $glyph = [System.Char]::ConvertFromUtf32(0x1F50D)
-    $rect = New-Object System.Drawing.RectangleF(0, 1, 32, 31)
-    $graphics.DrawString($glyph, $font, $fgBrush, $rect, $format)
-
-    $hIcon = $bitmap.GetHicon()
-    $icon = [System.Drawing.Icon]::FromHandle($hIcon)
-
-    $format.Dispose()
-    $fgBrush.Dispose()
-    $font.Dispose()
-    $bgBrush.Dispose()
-    $graphics.Dispose()
-    $bitmap.Dispose()
-
-    return @{
-      Icon = $icon
-      Handle = $hIcon
+  foreach ($candidate in $candidates) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+      try {
+        return @{
+          Icon = (New-Object System.Drawing.Icon($candidate))
+          Owned = $true
+        }
+      } catch {}
     }
-  } catch {
-    return @{
-      Icon = [System.Drawing.SystemIcons]::Application
-      Handle = [IntPtr]::Zero
-    }
+  }
+
+  return @{
+    Icon = [System.Drawing.SystemIcons]::Application
+    Owned = $false
   }
 }
 
@@ -101,7 +72,7 @@ function Start-DetachedTrayAction {
   [void][System.Diagnostics.Process]::Start($psi)
 }
 
-$iconData = New-MagnifyingGlassIcon
+$iconData = Get-TrayIcon
 $notifyIcon = New-Object System.Windows.Forms.NotifyIcon
 $notifyIcon.Icon = $iconData.Icon
 
@@ -113,8 +84,8 @@ function Close-TrayHost {
     $notifyIcon.Visible = $false
     $notifyIcon.Dispose()
   } catch {}
-  if ($iconData.Handle -ne [IntPtr]::Zero) {
-    try { [void][UmsNativeMethods]::DestroyIcon($iconData.Handle) } catch {}
+  if ($iconData.Owned -and $iconData.Icon) {
+    try { $iconData.Icon.Dispose() } catch {}
   }
   if ($StopFile -and (Test-Path -LiteralPath $StopFile)) {
     try { Remove-Item -LiteralPath $StopFile -Force } catch {}
