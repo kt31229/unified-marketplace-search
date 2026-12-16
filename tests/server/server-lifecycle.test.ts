@@ -49,6 +49,8 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
       '<!doctype html><html><body>UMS App</body></html>',
     );
     fs.writeFileSync(path.join(staticDir, 'assets', 'main.js'), 'console.log("ok");');
+    fs.writeFileSync(path.join(staticDir, 'favicon.svg'), '<svg></svg>');
+    fs.writeFileSync(path.join(staticDir, 'app-icon.ico'), 'ico');
 
     const exitSpy = vi.fn();
     const openUrlSpy = vi.fn();
@@ -104,6 +106,14 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
     expect(assetRes.status).toBe(200);
     expect(assetRes.headers.get('content-type')).toContain('javascript');
     expect(await assetRes.text()).toContain('console.log("ok")');
+
+    const svgIconRes = await fetch(`${baseUrl}/favicon.svg`);
+    expect(svgIconRes.status).toBe(200);
+    expect(svgIconRes.headers.get('content-type')).toContain('image/svg+xml');
+
+    const icoIconRes = await fetch(`${baseUrl}/app-icon.ico`);
+    expect(icoIconRes.status).toBe(200);
+    expect(icoIconRes.headers.get('content-type')).toContain('image/x-icon');
 
     const shutdownRes = await fetch(`${baseUrl}/api/system/shutdown`, { method: 'POST' });
     expect(shutdownRes.status).toBe(200);

@@ -84,7 +84,7 @@ function Close-TrayHost {
     $notifyIcon.Visible = $false
     $notifyIcon.Dispose()
   } catch {}
-  if ($iconData.Owned -and $iconData.Icon) {
+  if ($iconData.Owned -and $null -ne $iconData.Icon) {
     try { $iconData.Icon.Dispose() } catch {}
   }
   if ($StopFile -and (Test-Path -LiteralPath $StopFile)) {

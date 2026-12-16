@@ -49,6 +49,34 @@ export interface StartWindowsTrayOptions {
   spawnImpl?: typeof spawn;
 }
 
+export function resolveTrayIconPath(repoRoot: string): string | null {
+  const iconPath = path.join(repoRoot, 'public', 'app-icon.ico');
+  return fs.existsSync(iconPath) ? iconPath : null;
+}
+
+export function buildPowerShellTrayArgs(
+  trayScriptPath: string,
+  extraArgs: string[],
+  iconPath?: string | null,
+): string[] {
+  const args = [
+    '-NoProfile',
+    '-NonInteractive',
+    '-WindowStyle',
+    'Hidden',
+    '-STA',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    trayScriptPath,
+    ...extraArgs,
+  ];
+  if (iconPath) {
+    args.push('-IconPath', iconPath);
+  }
+  return args;
+}
+
 /**
  * Spawns the hidden Windows PowerShell WinForms NotifyIcon host bound to the server's lifetime.
  */
@@ -62,23 +90,15 @@ export function startWindowsTray(options: StartWindowsTrayOptions): TrayHandle {
   const parentPid = options.parentPid ?? process.pid;
   const nodeExe = options.nodeExe ?? process.execPath;
   const trayActionScriptPath = path.join(repoRoot, 'dist', 'server', 'tray-action.js');
+  const iconPath = resolveTrayIconPath(repoRoot);
   const stopFile =
     options.stopFile ??
     path.join(os.tmpdir(), `ums-tray-stop-${parentPid}-${crypto.randomUUID()}.flag`);
   const spawnImpl = options.spawnImpl ?? spawn;
 
-  const child = spawnImpl(
-    'powershell.exe',
+  const args = buildPowerShellTrayArgs(
+    trayScriptPath,
     [
-      '-NoProfile',
-      '-NonInteractive',
-      '-WindowStyle',
-      'Hidden',
-      '-STA',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      trayScriptPath,
       '-Url',
       options.url,
       '-ParentPid',
@@ -96,11 +116,13 @@ export function startWindowsTray(options: StartWindowsTrayOptions): TrayHandle {
       '-StopFile',
       stopFile,
     ],
-    {
-      stdio: 'ignore',
-      windowsHide: true,
-    },
+    iconPath,
   );
+
+  const child = spawnImpl('powershell.exe', args, {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
   let exited = false;
   child.once?.('exit', () => {
     exited = true;

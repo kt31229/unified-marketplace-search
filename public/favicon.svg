@@ -1,24 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <circle cx="43" cy="43" r="31" fill="#000000" fill-opacity="0.2" />
-  <path
-    d="M 54 13 A 32 32 0 1 0 65.6 65.6"
-    fill="none"
-    stroke="#155DFC"
-    stroke-width="10.5"
-    stroke-linecap="round"
-  />
-  <path
-    d="M 65.6 65.6 L 88 88"
-    fill="none"
-    stroke="#155DFC"
-    stroke-width="10.5"
-    stroke-linecap="round"
-  />
-  <path
-    d="M 74 14 L 80 22 L 88 28 L 80 34 L 74 42 L 68 34 L 60 28 L 68 22 Z"
-    fill="none"
-    stroke="#FEF3C6"
-    stroke-width="8.5"
-    stroke-linejoin="round"
-  />
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="Layer_1" xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 12 12">
+  <!-- Generator: Adobe Illustrator 30.6.0, SVG Export Plug-In . SVG Version: 2.1.4 Build 109)  -->
+  <defs>
+    <style>
+      .st0 {
+        stroke: #155dfc;
+        stroke-width: 1.6px;
+      }
+
+      .st0, .st1 {
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .st0, .st1, .st2 {
+        fill: none;
+      }
+
+      .st1 {
+        stroke: #fef3c6;
+        stroke-width: 1.2px;
+      }
+
+      .st3 {
+        isolation: isolate;
+        opacity: .2;
+      }
+    </style>
+  </defs>
+  <path class="st2" d="M0,0h12v12H0V0Z"/>
+  <g>
+    <path class="st3" d="M8.9,5.13c0,2.1-1.7,3.81-3.8,3.81s-3.81-1.7-3.81-3.8,1.7-3.81,3.8-3.81c1.12,0,2.19.49,2.91,1.35-.82.88.42,1.52.9,2.45"/>
+    <path class="st0" d="M7.85,7.82l2.84,2.84M8.38,7.02c-.06.11-.09.16-.16.27-1.2,1.72-3.56,2.15-5.29.96-1.72-1.2-2.15-3.56-.96-5.29.97-1.4,2.76-1.98,4.37-1.42"/>
+    <path class="st1" d="M6.78,3.25c1.03,0,2.14-1.12,2.14-2.13M11.06,3.25c-1.02,0-2.14-1.11-2.14-2.13M6.78,3.25c1.03,0,2.14,1.13,2.14,2.14M11.06,3.25c-1.02,0-2.14,1.12-2.14,2.14"/>
+  </g>
 </svg>

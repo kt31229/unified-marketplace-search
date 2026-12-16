@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { build } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
@@ -350,6 +351,20 @@ describe('runServerEntrypoint (npm start)', () => {
     expect(teardowns).toHaveLength(1);
     await teardowns[0]?.();
     expect(stopTray).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks every build-server.mjs entrypoint in start-ums.cmd', () => {
+    const buildServerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'scripts', 'build-server.mjs'),
+      'utf8',
+    );
+    const startCmdSrc = fs.readFileSync(path.resolve(process.cwd(), 'start-ums.cmd'), 'utf8');
+    const entryMatches = [...buildServerSrc.matchAll(/['"]src\/server\/([^'"]+)\.ts['"]/g)];
+
+    expect(entryMatches.length).toBeGreaterThan(0);
+    for (const [, name] of entryMatches) {
+      expect(startCmdSrc).toContain(`if not exist "dist\\server\\${name}.js" goto :build_dist`);
+    }
   });
 
   it('does not bundle launcher.ts or launchApp into dist/server/index.js', async () => {

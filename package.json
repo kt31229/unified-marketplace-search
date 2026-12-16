@@ -14,6 +14,7 @@
     "setup:vision": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup-vision.ps1",
     "vision:eval": "tsx scripts/vision-eval.ts",
     "lint": "biome check --error-on-warnings src tests scripts",
+    "lint:ps1": "node scripts/lint-ps1.mjs",
     "lint:vision": "node scripts/test-vision.mjs --lint-only",
     "format": "biome check --write src tests scripts",
     "format:vision": "node scripts/test-vision.mjs --format",

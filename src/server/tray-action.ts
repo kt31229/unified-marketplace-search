@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { FetchLike } from './adapters/types.ts';
 import { checkUmsHealth } from './launch-helpers.ts';
 import { resolveDataDir } from './paths.ts';
+import { buildPowerShellTrayArgs, resolveTrayIconPath } from './tray-manager.ts';
 
 export type TrayActionName = 'quit' | 'restart' | 'rebuild';
 
@@ -180,16 +181,7 @@ function defaultNotifyFailure(repoRoot: string, notification: TrayFailureNotific
     return;
   }
 
-  const args = [
-    '-NoProfile',
-    '-NonInteractive',
-    '-WindowStyle',
-    'Hidden',
-    '-STA',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    trayScriptPath,
+  const extraArgs = [
     '-NotifyOnly',
     '-NotifyTitle',
     notification.title,
@@ -197,8 +189,9 @@ function defaultNotifyFailure(repoRoot: string, notification: TrayFailureNotific
     notification.message,
   ];
   if (notification.logPath) {
-    args.push('-LogFile', notification.logPath);
+    extraArgs.push('-LogFile', notification.logPath);
   }
+  const args = buildPowerShellTrayArgs(trayScriptPath, extraArgs, resolveTrayIconPath(repoRoot));
 
   const child = spawn('powershell.exe', args, {
     detached: true,

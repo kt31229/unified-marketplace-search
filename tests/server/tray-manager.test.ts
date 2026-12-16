@@ -129,4 +129,52 @@ describe('startWindowsTray', () => {
     handle.stop();
     expect(fs.existsSync(stopFile)).toBe(true);
   });
+
+  it('passes -IconPath when public/app-icon.ico exists and omits it otherwise', () => {
+    const repoWithIcon = createTempDir('ums-tray-icon-');
+    fs.mkdirSync(path.join(repoWithIcon, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(repoWithIcon, 'scripts', 'windows-tray.ps1'), '# tray placeholder');
+    fs.mkdirSync(path.join(repoWithIcon, 'public'), { recursive: true });
+    const iconPath = path.join(repoWithIcon, 'public', 'app-icon.ico');
+    fs.writeFileSync(iconPath, 'ico');
+
+    const repoWithoutIcon = createTempDir('ums-tray-no-icon-');
+    fs.mkdirSync(path.join(repoWithoutIcon, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoWithoutIcon, 'scripts', 'windows-tray.ps1'),
+      '# tray placeholder',
+    );
+
+    const spawnImpl = vi.fn(() => ({
+      unref: vi.fn(),
+      once: vi.fn(),
+      exitCode: null,
+      killed: false,
+    })) as unknown as NonNullable<Parameters<typeof startWindowsTray>[0]>['spawnImpl'];
+
+    startWindowsTray({
+      url: 'http://127.0.0.1:4173',
+      port: 4173,
+      dataDir: path.join(repoWithIcon, 'data'),
+      repoRoot: repoWithIcon,
+      parentPid: 4321,
+      spawnImpl,
+    });
+
+    const argsWithIcon = (spawnImpl as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as string[];
+    expect(argsWithIcon).toContain('-IconPath');
+    expect(argsWithIcon[argsWithIcon.indexOf('-IconPath') + 1]).toBe(iconPath);
+
+    startWindowsTray({
+      url: 'http://127.0.0.1:4173',
+      port: 4173,
+      dataDir: path.join(repoWithoutIcon, 'data'),
+      repoRoot: repoWithoutIcon,
+      parentPid: 4321,
+      spawnImpl,
+    });
+
+    const argsWithoutIcon = (spawnImpl as ReturnType<typeof vi.fn>).mock.calls[1]?.[1] as string[];
+    expect(argsWithoutIcon).not.toContain('-IconPath');
+  });
 });
