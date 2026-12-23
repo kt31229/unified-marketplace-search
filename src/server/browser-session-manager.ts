@@ -16,6 +16,8 @@ export const FOREGROUND_BROWSER_ARGS = [
 ] as const;
 
 export const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 1_800_000;
+export const DEFAULT_CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
+export const DEFAULT_FOREGROUND_NAV_TIMEOUT_MS = 15_000;
 
 export const DEFAULT_MARKETPLACE_SESSION_URLS: Record<BrowserMarketplaceId, string> = {
   poshmark: 'https://poshmark.com',
@@ -102,13 +104,22 @@ export interface TimerScheduler {
   clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
 }
 
+export interface BrowserSlotDiagnostics {
+  activeContext: boolean;
+  mode: 'background' | 'foreground' | null;
+  inUse: boolean;
+  lastUsedAtMs: number;
+}
+
 export interface BrowserSessionManagerOptions {
   dataDir: string;
   getBrowserChannel: () => BrowserChannel;
   transport?: BrowserTransport;
   idleTimeoutMs?: number;
+  closeTimeoutMs?: number;
   clock?: ClockFn;
   timers?: TimerScheduler;
+  onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
 interface ProfileSlot {
@@ -204,8 +215,10 @@ export class BrowserSessionManager {
   private readonly getBrowserChannel: () => BrowserChannel;
   private readonly transport: BrowserTransport;
   private readonly idleTimeoutMs: number;
+  private readonly closeTimeoutMs: number;
   private readonly clock: ClockFn;
   private readonly timers: TimerScheduler;
+  private readonly onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
   private readonly slots = new Map<BrowserMarketplaceId, ProfileSlot>();
   private shuttingDown = false;
 
@@ -214,11 +227,13 @@ export class BrowserSessionManager {
     this.getBrowserChannel = options.getBrowserChannel;
     this.transport = options.transport ?? createPatchrightTransport();
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_BROWSER_IDLE_TIMEOUT_MS;
+    this.closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CONTEXT_CLOSE_TIMEOUT_MS;
     this.clock = options.clock ?? (() => Date.now());
     this.timers = options.timers ?? {
       setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
       clearTimeout: (handle) => globalThis.clearTimeout(handle),
     };
+    this.onLog = options.onLog;
 
     for (const mp of BROWSER_MARKETPLACE_IDS) {
       this.slots.set(mp, {
@@ -247,7 +262,12 @@ export class BrowserSessionManager {
   private async withProfileLock<T>(
     marketplace: BrowserMarketplaceId,
     fn: (slot: ProfileSlot) => Promise<T>,
+    signal?: AbortSignal,
   ): Promise<T> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+
     const slot = this.getSlot(marketplace);
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
@@ -259,7 +279,47 @@ export class BrowserSessionManager {
       () => next,
     );
 
-    await prev;
+    if (signal) {
+      let abortedWhileQueued = false;
+      let onAbort: (() => void) | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          if (signal.aborted) {
+            abortedWhileQueued = true;
+            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          onAbort = () => {
+            abortedWhileQueued = true;
+            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          prev.then(
+            () => {
+              if (!abortedWhileQueued) {
+                resolve();
+              }
+            },
+            () => {
+              if (!abortedWhileQueued) {
+                resolve();
+              }
+            },
+          );
+        });
+      } catch (err) {
+        // Keep lock serialization intact: only release next after prev settles.
+        prev.then(release, release);
+        throw err;
+      } finally {
+        if (onAbort) {
+          signal.removeEventListener('abort', onAbort);
+        }
+      }
+    } else {
+      await prev;
+    }
+
     try {
       return await fn(slot);
     } finally {
@@ -308,7 +368,33 @@ export class BrowserSessionManager {
     slot.mode = null;
     slot.channel = null;
     if (context) {
-      await context.close().catch(() => undefined);
+      const closePromise = Promise.resolve()
+        .then(() => context.close())
+        .catch(() => undefined);
+      if (this.closeTimeoutMs > 0) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let timedOut = false;
+        await Promise.race([
+          closePromise,
+          new Promise<void>((resolve) => {
+            timer = this.timers.setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, this.closeTimeoutMs);
+          }),
+        ]);
+        if (timer !== null) {
+          this.timers.clearTimeout(timer);
+        }
+        if (timedOut) {
+          this.onLog?.(
+            'warn',
+            `${slot.marketplace} context.close() timed out after ${this.closeTimeoutMs}ms; releasing profile lock.`,
+          );
+        }
+      } else {
+        await closePromise;
+      }
     }
   }
 
@@ -365,6 +451,20 @@ export class BrowserSessionManager {
     return this.getSlot(marketplace).mode;
   }
 
+  getSlotDiagnostics(): Record<BrowserMarketplaceId, BrowserSlotDiagnostics> {
+    const result = {} as Record<BrowserMarketplaceId, BrowserSlotDiagnostics>;
+    for (const mp of BROWSER_MARKETPLACE_IDS) {
+      const slot = this.getSlot(mp);
+      result[mp] = {
+        activeContext: slot.context !== null,
+        mode: slot.mode,
+        inUse: slot.inUse,
+        lastUsedAtMs: slot.lastUsedAtMs,
+      };
+    }
+    return result;
+  }
+
   async runInBackgroundPage<T>(
     marketplace: BrowserMarketplaceId,
     fn: (page: BrowserPageHandle, context: BrowserContextHandle) => Promise<T>,
@@ -377,59 +477,119 @@ export class BrowserSessionManager {
       throw options.signal.reason ?? new DOMException('Aborted', 'AbortError');
     }
 
-    return this.withProfileLock(marketplace, async (slot) => {
-      if (this.shuttingDown) {
-        throw new Error('BrowserSessionManager is shutting down.');
-      }
-      if (options?.signal?.aborted) {
-        throw options.signal.reason ?? new DOMException('Aborted', 'AbortError');
-      }
-
-      this.clearIdleTimer(slot);
-      const desiredChannel = this.getBrowserChannel();
-
-      // Enforce exclusive profile ownership & channel consistency
-      if (slot.context && (slot.mode !== 'background' || slot.channel !== desiredChannel)) {
-        await this.closeSlotLocked(slot);
-      }
-
-      if (!slot.context) {
-        const profileDir = getProfileDir(this.dataDir, marketplace);
-        fs.mkdirSync(profileDir, { recursive: true });
-        const context = await this.transport.launchPersistentContext(profileDir, {
-          channel: desiredChannel,
-          headless: true,
-          args: [...BACKGROUND_BROWSER_ARGS],
-          viewport: null,
-        });
-        slot.context = context;
-        slot.mode = 'background';
-        slot.channel = desiredChannel;
-        this.attachCloseListener(slot, context);
-      }
-
-      let activePage: BrowserPageHandle;
-      if (options?.pageKey) {
-        activePage = await this.getOrCreateKeyedPage(slot, options.pageKey);
-      } else {
-        if (!slot.page || slot.page.isClosed?.()) {
-          slot.page = await this.getOrCreateSinglePage(slot.context);
+    return this.withProfileLock(
+      marketplace,
+      async (slot) => {
+        if (this.shuttingDown) {
+          throw new Error('BrowserSessionManager is shutting down.');
         }
-        activePage = slot.page;
-      }
+        if (options?.signal?.aborted) {
+          throw options.signal.reason ?? new DOMException('Aborted', 'AbortError');
+        }
 
-      slot.inUse = true;
-      slot.lastUsedAtMs = this.clock();
-      try {
-        return await fn(activePage, slot.context);
-      } finally {
-        slot.inUse = false;
+        this.clearIdleTimer(slot);
+        const desiredChannel = this.getBrowserChannel();
+
+        // Enforce exclusive profile ownership & channel consistency
+        if (slot.context && (slot.mode !== 'background' || slot.channel !== desiredChannel)) {
+          await this.closeSlotLocked(slot);
+        }
+
+        if (!slot.context) {
+          const profileDir = getProfileDir(this.dataDir, marketplace);
+          fs.mkdirSync(profileDir, { recursive: true });
+          const context = await this.transport.launchPersistentContext(profileDir, {
+            channel: desiredChannel,
+            headless: true,
+            args: [...BACKGROUND_BROWSER_ARGS],
+            viewport: null,
+          });
+          slot.context = context;
+          slot.mode = 'background';
+          slot.channel = desiredChannel;
+          this.attachCloseListener(slot, context);
+          this.onLog?.(
+            'info',
+            `Launched background context for ${marketplace} (${desiredChannel}).`,
+          );
+        }
+
+        let activePage: BrowserPageHandle;
+        if (options?.pageKey) {
+          activePage = await this.getOrCreateKeyedPage(slot, options.pageKey);
+        } else {
+          if (!slot.page || slot.page.isClosed?.()) {
+            slot.page = await this.getOrCreateSinglePage(slot.context);
+          }
+          activePage = slot.page;
+        }
+
+        slot.inUse = true;
         slot.lastUsedAtMs = this.clock();
-        if (!this.shuttingDown && slot.context && slot.mode === 'background') {
-          this.scheduleIdleTimer(slot);
+        const signal = options?.signal;
+        try {
+          const fnPromise = Promise.resolve().then(() => fn(activePage, slot.context!));
+          if (!signal) {
+            return await fnPromise;
+          }
+
+          let onAbort: (() => void) | undefined;
+          try {
+            return await new Promise<T>((resolve, reject) => {
+              let settled = false;
+              const abortAndClose = () => {
+                if (settled) {
+                  return;
+                }
+                settled = true;
+                fnPromise.catch(() => undefined);
+                this.onLog?.(
+                  'warn',
+                  `Aborting in-flight background run for ${marketplace} and closing wedged context.`,
+                );
+                void this.closeSlotLocked(slot).finally(() => {
+                  reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                });
+              };
+
+              if (signal.aborted) {
+                abortAndClose();
+                return;
+              }
+
+              onAbort = abortAndClose;
+              signal.addEventListener('abort', onAbort, { once: true });
+
+              fnPromise.then(
+                (val) => {
+                  if (!settled) {
+                    settled = true;
+                    resolve(val);
+                  }
+                },
+                (err) => {
+                  if (!settled) {
+                    settled = true;
+                    reject(err);
+                  }
+                },
+              );
+            });
+          } finally {
+            if (onAbort) {
+              signal.removeEventListener('abort', onAbort);
+            }
+          }
+        } finally {
+          slot.inUse = false;
+          slot.lastUsedAtMs = this.clock();
+          if (!this.shuttingDown && slot.context && slot.mode === 'background') {
+            this.scheduleIdleTimer(slot);
+          }
         }
-      }
-    });
+      },
+      options?.signal,
+    );
   }
 
   async openForegroundSession(marketplace: BrowserMarketplaceId, url?: string): Promise<void> {
@@ -462,10 +622,14 @@ export class BrowserSessionManager {
       slot.mode = 'foreground';
       slot.channel = channel;
       this.attachCloseListener(slot, context);
+      this.onLog?.('info', `Opened foreground session for ${marketplace} (${channel}).`);
 
       const page = await this.getOrCreateSinglePage(context);
       slot.page = page;
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+      await page.goto(targetUrl, {
+        waitUntil: 'domcontentloaded',
+        timeout: DEFAULT_FOREGROUND_NAV_TIMEOUT_MS,
+      });
     });
   }
 
@@ -482,6 +646,7 @@ export class BrowserSessionManager {
       if (fs.existsSync(profileDir)) {
         fs.rmSync(profileDir, { recursive: true, force: true });
       }
+      this.onLog?.('info', `Reset browser profile for ${marketplace}.`);
     });
   }
 

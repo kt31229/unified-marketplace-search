@@ -408,4 +408,182 @@ describe('BrowserSessionManager', () => {
       detectInstalledChromiumMajorVersion('chrome', 'win32', {} as NodeJS.ProcessEnv),
     ).toBeNull();
   });
+
+  it('aborts a hung runInBackgroundPage, closes the wedged context, and releases the profile lock', async () => {
+    const dataDir = createTempDir();
+    const fake = createFakeBrowserTransport();
+    const manager = new BrowserSessionManager({
+      dataDir,
+      getBrowserChannel: () => 'chrome',
+      transport: fake.transport,
+    });
+
+    const controller = new AbortController();
+    const abortReason = Object.assign(new Error('Mercari request timed out after 25ms'), {
+      isTimeout: true,
+    });
+
+    const hungPromise = manager.runInBackgroundPage(
+      'mercari',
+      async () => {
+        await new Promise<never>(() => {
+          // Intentionally hang forever
+        });
+      },
+      { signal: controller.signal },
+    );
+
+    // Wait until context has launched and fn is running
+    await vi.waitFor(() => {
+      expect(fake.launches).toHaveLength(1);
+      expect(manager.isContextActive('mercari')).toBe(true);
+    });
+
+    controller.abort(abortReason);
+    await expect(hungPromise).rejects.toBe(abortReason);
+    expect(fake.launches[0]?.closed).toBe(true);
+    expect(manager.isContextActive('mercari')).toBe(false);
+
+    // Lock must be released so foreground open + subsequent background run succeed immediately
+    await manager.openForegroundSession('mercari', 'https://www.mercari.com');
+    expect(fake.launches).toHaveLength(2);
+    expect(manager.getContextMode('mercari')).toBe('foreground');
+
+    const result = await manager.runInBackgroundPage('mercari', async () => 'recovered');
+    expect(result).toBe('recovered');
+    expect(fake.launches).toHaveLength(3);
+    expect(fake.launches[1]?.closed).toBe(true);
+
+    await manager.shutdown();
+  });
+
+  it('rejects a queued caller immediately on abort without breaking lock serialization', async () => {
+    const dataDir = createTempDir();
+    const fake = createFakeBrowserTransport();
+    const manager = new BrowserSessionManager({
+      dataDir,
+      getBrowserChannel: () => 'chrome',
+      transport: fake.transport,
+    });
+
+    let releaseFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      void manager.runInBackgroundPage('mercari', async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseFirst = done;
+        });
+      });
+    });
+    await firstStarted;
+
+    const order: string[] = [];
+    const queuedController = new AbortController();
+    let abortedFnRan = false;
+    const abortedPromise = manager.runInBackgroundPage(
+      'mercari',
+      async () => {
+        abortedFnRan = true;
+      },
+      { signal: queuedController.signal },
+    );
+
+    const thirdPromise = manager.runInBackgroundPage('mercari', async () => {
+      order.push('third');
+    });
+
+    const reason = new Error('queued abort');
+    queuedController.abort(reason);
+    await expect(abortedPromise).rejects.toBe(reason);
+    expect(abortedFnRan).toBe(false);
+
+    // Third caller must still wait for the active holder to finish
+    await Promise.resolve();
+    expect(order).toEqual([]);
+
+    releaseFirst();
+    await thirdPromise;
+    expect(order).toEqual(['third']);
+
+    await manager.shutdown();
+  });
+
+  it('bounds hung context.close() by closeTimeoutMs so openForegroundSession does not deadlock', async () => {
+    const dataDir = createTempDir();
+    const fake = createFakeBrowserTransport();
+    const originalLaunch = fake.transport.launchPersistentContext;
+    let firstLaunch = true;
+    const transport: BrowserTransport = {
+      async launchPersistentContext(userDataDir, options) {
+        const ctx = await originalLaunch(userDataDir, options);
+        if (firstLaunch) {
+          firstLaunch = false;
+          ctx.close = () =>
+            new Promise<void>(() => {
+              // Intentionally hang context.close() forever
+            });
+        }
+        return ctx;
+      },
+    };
+
+    const manager = new BrowserSessionManager({
+      dataDir,
+      getBrowserChannel: () => 'chrome',
+      transport,
+      closeTimeoutMs: 25,
+    });
+
+    await manager.runInBackgroundPage('mercari', async () => 'warm');
+    expect(fake.launches).toHaveLength(1);
+
+    await manager.openForegroundSession('mercari', 'https://www.mercari.com');
+    expect(fake.launches).toHaveLength(2);
+    expect(manager.getContextMode('mercari')).toBe('foreground');
+
+    await manager.shutdown();
+  });
+
+  it('reports activeContext, mode, and inUse transitions in getSlotDiagnostics()', async () => {
+    const dataDir = createTempDir();
+    const fake = createFakeBrowserTransport();
+    const manager = new BrowserSessionManager({
+      dataDir,
+      getBrowserChannel: () => 'chrome',
+      transport: fake.transport,
+    });
+
+    expect(manager.getSlotDiagnostics().mercari).toEqual({
+      activeContext: false,
+      mode: null,
+      inUse: false,
+      lastUsedAtMs: 0,
+    });
+
+    let releaseRun!: () => void;
+    const started = new Promise<void>((resolve) => {
+      void manager.runInBackgroundPage('mercari', async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseRun = done;
+        });
+      });
+    });
+    await started;
+
+    const during = manager.getSlotDiagnostics().mercari;
+    expect(during.activeContext).toBe(true);
+    expect(during.mode).toBe('background');
+    expect(during.inUse).toBe(true);
+    expect(during.lastUsedAtMs).toBeGreaterThan(0);
+
+    releaseRun();
+    await vi.waitFor(() => {
+      expect(manager.getSlotDiagnostics().mercari.inUse).toBe(false);
+    });
+    expect(manager.getSlotDiagnostics().mercari.activeContext).toBe(true);
+    expect(manager.getSlotDiagnostics().mercari.mode).toBe('background');
+
+    await manager.shutdown();
+  });
 });

@@ -1145,4 +1145,173 @@ describe('MercariAdapter', () => {
 
     await bsm.shutdown();
   });
+
+  it('closes the wedged background context on timeout so openForegroundSession and retry succeed', async () => {
+    let launchCount = 0;
+    const closedLaunches: number[] = [];
+    const transport: BrowserTransport = {
+      async launchPersistentContext(_userDataDir, options) {
+        launchCount += 1;
+        const id = launchCount;
+        let currentUrl = 'about:blank';
+        const closeListeners: Array<() => void> = [];
+        let pendingWaiter: ((res: BrowserResponseHandle) => void) | null = null;
+
+        const page: BrowserPageHandle = {
+          async goto(url) {
+            currentUrl = url;
+            if (!options.headless) {
+              return { url: () => url, status: () => 200, json: async () => ({}) };
+            }
+            if (id === 1) {
+              // First background launch hangs inside goto/content
+              await new Promise<never>(() => {
+                // Intentionally never settles
+              });
+            }
+            queueMicrotask(() => {
+              pendingWaiter?.({
+                url: () =>
+                  'https://www.mercari.com/v1/api?operationName=searchFacetQuery&variables={}',
+                status: () => 200,
+                json: async () => ({
+                  data: {
+                    search: {
+                      itemsList: [
+                        {
+                          id: 'm_recovered',
+                          name: 'Recovered Jacket',
+                          price: 4500,
+                          status: 'on_sale',
+                        },
+                      ],
+                      nextKey: null,
+                    },
+                  },
+                }),
+              });
+            });
+            return { url: () => url, status: () => 200, json: async () => ({}) };
+          },
+          url: () => currentUrl,
+          title: async () => 'Mercari Search',
+          content: async () => '<html><body>ok</body></html>',
+          evaluate: async () => undefined as never,
+          waitForResponse: (_pred, opts) =>
+            new Promise<BrowserResponseHandle>((resolve, reject) => {
+              const timer = setTimeout(
+                () => reject(Object.assign(new Error('timeout'), { name: 'TimeoutError' })),
+                opts?.timeout ?? 5000,
+              );
+              pendingWaiter = (res) => {
+                clearTimeout(timer);
+                resolve(res);
+              };
+            }),
+          close: async () => undefined,
+        };
+
+        return {
+          pages: () => [page],
+          newPage: async () => page,
+          cookies: async () => [],
+          async close() {
+            closedLaunches.push(id);
+            for (const l of [...closeListeners]) {
+              l();
+            }
+          },
+          on(event, listener) {
+            if (event === 'close') {
+              closeListeners.push(listener);
+            }
+          },
+        };
+      },
+    };
+
+    const bsm = new BrowserSessionManager({
+      dataDir: createTempDir(),
+      getBrowserChannel: () => 'chrome',
+      transport,
+    });
+    const adapter = createMercariAdapter({ browserSessionManager: bsm, timeoutMs: 40 });
+    const filters = createDefaultUnifiedFilter();
+    const translation = adapter.translateFilters('jacket', filters, 'relevance', makeContext());
+
+    const timedOut = await adapter.executeInitial({
+      keywords: 'jacket',
+      unifiedFilters: filters,
+      sortOrder: 'relevance',
+      translation,
+      context: makeContext(),
+    });
+    expect(timedOut.runStatus).toBe('timeout');
+    expect(closedLaunches).toContain(1);
+
+    await bsm.openForegroundSession('mercari', translation.nativeSearchUrl);
+    expect(bsm.getContextMode('mercari')).toBe('foreground');
+
+    const recovered = await adapter.executeInitial({
+      keywords: 'jacket',
+      unifiedFilters: filters,
+      sortOrder: 'relevance',
+      translation,
+      context: makeContext(),
+    });
+    expect(recovered.runStatus).toBe('success');
+    expect(recovered.listings).toHaveLength(1);
+    expect(recovered.listings[0]!.marketplaceListingId).toBe('m_recovered');
+
+    await bsm.shutdown();
+  });
+
+  it('does not flag passive cdn-cgi/challenge-platform script in a 200 OK search page as a challenge', async () => {
+    const scripted = createScriptedMercariTransport({
+      navStatus: 200,
+      navTitle: 'Your Go-to Marketplace for Deals on Used & Secondhand Items | Mercari',
+      navHtml:
+        '<html><head><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></head><body></body></html>',
+      initialFacetResponse: {
+        status: 200,
+        body: {
+          data: {
+            search: {
+              itemsList: [
+                {
+                  id: 'm_ok_1',
+                  name: 'Patagonia Fleece',
+                  price: 5500,
+                  status: 'on_sale',
+                },
+              ],
+              nextKey: null,
+            },
+          },
+        },
+      },
+    });
+
+    const bsm = new BrowserSessionManager({
+      dataDir: createTempDir(),
+      getBrowserChannel: () => 'chrome',
+      transport: scripted.transport,
+    });
+    const adapter = createMercariAdapter({ browserSessionManager: bsm });
+    const filters = createDefaultUnifiedFilter();
+    const translation = adapter.translateFilters('patagonia', filters, 'relevance', makeContext());
+
+    const res = await adapter.executeInitial({
+      keywords: 'patagonia',
+      unifiedFilters: filters,
+      sortOrder: 'relevance',
+      translation,
+      context: makeContext(),
+    });
+    expect(res.runStatus).toBe('success');
+    expect(res.listings).toHaveLength(1);
+    expect(res.listings[0]!.marketplaceListingId).toBe('m_ok_1');
+
+    await bsm.shutdown();
+  });
 });

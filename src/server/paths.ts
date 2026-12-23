@@ -42,6 +42,14 @@ export function getProfilesDir(dataDir: string): string {
   return path.join(dataDir, 'profiles');
 }
 
+export function getLogsDir(dataDir: string): string {
+  return path.join(dataDir, 'logs');
+}
+
+export function getServerLogPath(dataDir: string): string {
+  return path.join(getLogsDir(dataDir), 'server.log');
+}
+
 export function getProfileDir(dataDir: string, marketplace: BrowserMarketplaceId): string {
   return path.join(dataDir, 'profiles', marketplace);
 }

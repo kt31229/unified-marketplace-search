@@ -33,7 +33,7 @@ import type {
 } from './types.ts';
 import {
   collectPhotoUrls,
-  createTimeoutRace,
+  createTimeoutAbortController,
   defaultSleep,
   formatRetryFailureMessage,
   formatRetrySuccessNotice,
@@ -761,83 +761,84 @@ export class FacebookAdapter implements MarketplaceAdapter {
     const deadlineMs = this.clock() + this.timeoutMs;
     const remainingMs = () => Math.max(1, deadlineMs - this.clock());
 
+    const { controller, cleanup } = createTimeoutAbortController(
+      this.timeoutMs,
+      signal,
+      'Facebook Marketplace',
+    );
+
     try {
-      return await createTimeoutRace(
-        this.browserSessionManager.runInBackgroundPage(
-          'facebook',
-          async (page, context) => {
-            const navResponse = await page.goto(hub.searchUrl, {
-              waitUntil: 'domcontentloaded',
-              timeout: remainingMs(),
-            });
+      return await this.browserSessionManager.runInBackgroundPage(
+        'facebook',
+        async (page, context) => {
+          const navResponse = await page.goto(hub.searchUrl, {
+            waitUntil: 'domcontentloaded',
+            timeout: remainingMs(),
+          });
 
-            const navStatus = navResponse?.status();
-            if (navStatus === 401 || navStatus === 403) {
-              return {
-                ok: false as const,
-                runStatus: 'challenge_or_auth_required' as const,
-                errorMessage: `Facebook Marketplace returned HTTP ${navStatus}.`,
-              };
-            }
-
-            if (await hasMissingAuthenticatedCookie(context)) {
-              return {
-                ok: false as const,
-                runStatus: 'challenge_or_auth_required' as const,
-                errorMessage:
-                  'Facebook Marketplace session is not signed in (missing c_user cookie). Open browser session to sign in.',
-              };
-            }
-
-            const title = await page.title().catch(() => '');
-            const html = await page.content().catch(() => '');
-            const currentUrl = page.url();
-
-            const { feedUnits, hasAuthError, upstreamError } = extractRelayFeedFromHtml(html);
-
-            if (hasAuthError || isChallengeUrlOrDom(currentUrl, title, html)) {
-              return {
-                ok: false as const,
-                runStatus: 'challenge_or_auth_required' as const,
-                errorMessage:
-                  'Facebook Marketplace presented a login prompt, CAPTCHA, or security checkpoint.',
-              };
-            }
-
-            if (!feedUnits) {
-              return {
-                ok: false as const,
-                runStatus: 'parse_error' as const,
-                errorMessage: upstreamError
-                  ? `Could not locate Facebook Marketplace Relay JSON for ${hub.label} (${upstreamError}).`
-                  : `Could not locate Facebook Marketplace Relay JSON for ${hub.label}.`,
-              };
-            }
-
-            const normalized = normalizeFeedUnits(feedUnits, hub.slug, unifiedFilters, 0, seenIds);
-            if (normalized.runStatus === 'parse_error') {
-              return {
-                ok: false as const,
-                runStatus: 'parse_error' as const,
-                errorMessage: normalized.errorMessage ?? 'Facebook Marketplace parse error.',
-                droppedMalformedCount: normalized.droppedMalformedCount,
-              };
-            }
-
+          const navStatus = navResponse?.status();
+          if (navStatus === 401 || navStatus === 403) {
             return {
-              ok: true as const,
-              listings: normalized.listings,
-              droppedMalformedCount: normalized.droppedMalformedCount,
-              endCursor: normalized.endCursor,
-              hasNextPage: normalized.hasNextPage,
-              rawEdgeCount: normalized.rawEdgeCount,
+              ok: false as const,
+              runStatus: 'challenge_or_auth_required' as const,
+              errorMessage: `Facebook Marketplace returned HTTP ${navStatus}.`,
             };
-          },
-          { signal, pageKey: hub.slug },
-        ),
-        this.timeoutMs,
-        signal,
-        'Facebook Marketplace',
+          }
+
+          if (await hasMissingAuthenticatedCookie(context)) {
+            return {
+              ok: false as const,
+              runStatus: 'challenge_or_auth_required' as const,
+              errorMessage:
+                'Facebook Marketplace session is not signed in (missing c_user cookie). Open browser session to sign in.',
+            };
+          }
+
+          const title = await page.title().catch(() => '');
+          const html = await page.content().catch(() => '');
+          const currentUrl = page.url();
+
+          const { feedUnits, hasAuthError, upstreamError } = extractRelayFeedFromHtml(html);
+
+          if (hasAuthError || isChallengeUrlOrDom(currentUrl, title, html)) {
+            return {
+              ok: false as const,
+              runStatus: 'challenge_or_auth_required' as const,
+              errorMessage:
+                'Facebook Marketplace presented a login prompt, CAPTCHA, or security checkpoint.',
+            };
+          }
+
+          if (!feedUnits) {
+            return {
+              ok: false as const,
+              runStatus: 'parse_error' as const,
+              errorMessage: upstreamError
+                ? `Could not locate Facebook Marketplace Relay JSON for ${hub.label} (${upstreamError}).`
+                : `Could not locate Facebook Marketplace Relay JSON for ${hub.label}.`,
+            };
+          }
+
+          const normalized = normalizeFeedUnits(feedUnits, hub.slug, unifiedFilters, 0, seenIds);
+          if (normalized.runStatus === 'parse_error') {
+            return {
+              ok: false as const,
+              runStatus: 'parse_error' as const,
+              errorMessage: normalized.errorMessage ?? 'Facebook Marketplace parse error.',
+              droppedMalformedCount: normalized.droppedMalformedCount,
+            };
+          }
+
+          return {
+            ok: true as const,
+            listings: normalized.listings,
+            droppedMalformedCount: normalized.droppedMalformedCount,
+            endCursor: normalized.endCursor,
+            hasNextPage: normalized.hasNextPage,
+            rawEdgeCount: normalized.rawEdgeCount,
+          };
+        },
+        { signal: controller.signal, pageKey: hub.slug },
       );
     } catch (err) {
       if (signal?.aborted) {
@@ -859,6 +860,8 @@ export class FacebookAdapter implements MarketplaceAdapter {
             ? err.message
             : `Facebook Marketplace browser error for ${hub.label}.`,
       };
+    } finally {
+      cleanup();
     }
   }
 
@@ -1178,128 +1181,129 @@ export class FacebookAdapter implements MarketplaceAdapter {
     const deadlineMs = this.clock() + this.timeoutMs;
     const remainingMs = () => Math.max(1, deadlineMs - this.clock());
 
+    const { controller, cleanup } = createTimeoutAbortController(
+      this.timeoutMs,
+      signal,
+      'Facebook Marketplace',
+    );
+
     try {
-      return await createTimeoutRace(
-        this.browserSessionManager.runInBackgroundPage(
-          'facebook',
-          async (page, context) => {
-            const currentUrl = page.url();
-            const expectedPath = `/marketplace/${encodeURIComponent(hub.slug)}/search`;
-            if (!currentUrl.includes(expectedPath)) {
-              const navRes = await page.goto(hub.searchUrl, {
-                waitUntil: 'domcontentloaded',
-                timeout: remainingMs(),
-              });
-              const navStatus = navRes?.status();
-              if (navStatus === 401 || navStatus === 403) {
-                return {
-                  ok: false as const,
-                  runStatus: 'challenge_or_auth_required' as const,
-                  errorMessage: `Facebook Marketplace returned HTTP ${navStatus}.`,
-                };
-              }
-            }
-
-            if (await hasMissingAuthenticatedCookie(context)) {
-              return {
-                ok: false as const,
-                runStatus: 'challenge_or_auth_required' as const,
-                errorMessage: 'Facebook Marketplace session is not signed in.',
-              };
-            }
-
-            if (!page.waitForResponse) {
-              return {
-                ok: false as const,
-                runStatus: 'network_error' as const,
-                errorMessage: 'Browser page does not support response interception.',
-              };
-            }
-
-            const responsePromise = page.waitForResponse(isPaginationGraphqlResponse, {
+      return await this.browserSessionManager.runInBackgroundPage(
+        'facebook',
+        async (page, context) => {
+          const currentUrl = page.url();
+          const expectedPath = `/marketplace/${encodeURIComponent(hub.slug)}/search`;
+          if (!currentUrl.includes(expectedPath)) {
+            const navRes = await page.goto(hub.searchUrl, {
+              waitUntil: 'domcontentloaded',
               timeout: remainingMs(),
             });
-
-            await page.evaluate(() => {
-              window.scrollTo(0, document.body.scrollHeight);
-            });
-
-            const res = await responsePromise;
-            const status = res.status();
-            if (status === 401 || status === 403) {
+            const navStatus = navRes?.status();
+            if (navStatus === 401 || navStatus === 403) {
               return {
                 ok: false as const,
                 runStatus: 'challenge_or_auth_required' as const,
-                errorMessage: `Facebook Marketplace GraphQL pagination blocked with HTTP ${status}.`,
+                errorMessage: `Facebook Marketplace returned HTTP ${navStatus}.`,
               };
             }
+          }
 
-            const payloads = await parseGraphqlResponseBody(res);
-            let feedUnits: z.infer<typeof FacebookFeedUnitsSchema> | null = null;
-            let hasAuthError = false;
-            for (const payload of payloads) {
-              if (hasRelayAuthError(payload)) {
-                hasAuthError = true;
-              }
-              const found = findFeedUnitsInTree(payload);
-              if (found) {
-                feedUnits = found;
-                break;
-              }
-            }
-
-            if (hasAuthError) {
-              return {
-                ok: false as const,
-                runStatus: 'challenge_or_auth_required' as const,
-                errorMessage:
-                  'Facebook Marketplace presented a login prompt or checkpoint during pagination.',
-              };
-            }
-
-            if (!feedUnits) {
-              const upstreamError = payloads
-                .map((payload) => summarizeUpstreamError(payload))
-                .find((detail): detail is string => Boolean(detail));
-              return {
-                ok: false as const,
-                runStatus: 'parse_error' as const,
-                errorMessage: upstreamError
-                  ? `Unrecognized CometMarketplaceSearchContentPaginationQuery response for ${hub.label} (${upstreamError}).`
-                  : `Unrecognized CometMarketplaceSearchContentPaginationQuery response for ${hub.label}.`,
-              };
-            }
-
-            const normalized = normalizeFeedUnits(
-              feedUnits,
-              hub.slug,
-              unifiedFilters,
-              hub.rankOffset,
-              seenIds,
-            );
-            if (normalized.runStatus === 'parse_error') {
-              return {
-                ok: false as const,
-                runStatus: 'parse_error' as const,
-                errorMessage: normalized.errorMessage ?? 'Facebook Marketplace parse error.',
-                droppedMalformedCount: normalized.droppedMalformedCount,
-              };
-            }
-
+          if (await hasMissingAuthenticatedCookie(context)) {
             return {
-              ok: true as const,
-              listings: normalized.listings,
-              droppedMalformedCount: normalized.droppedMalformedCount,
-              endCursor: normalized.endCursor,
-              hasNextPage: normalized.hasNextPage,
-              rawEdgeCount: normalized.rawEdgeCount,
+              ok: false as const,
+              runStatus: 'challenge_or_auth_required' as const,
+              errorMessage: 'Facebook Marketplace session is not signed in.',
             };
-          },
-          { signal, pageKey: hub.slug },
-        ),
-        this.timeoutMs,
-        signal,
-        'Facebook Marketplace',
+          }
+
+          if (!page.waitForResponse) {
+            return {
+              ok: false as const,
+              runStatus: 'network_error' as const,
+              errorMessage: 'Browser page does not support response interception.',
+            };
+          }
+
+          const responsePromise = page.waitForResponse(isPaginationGraphqlResponse, {
+            timeout: remainingMs(),
+          });
+
+          await page.evaluate(() => {
+            window.scrollTo(0, document.body.scrollHeight);
+          });
+
+          const res = await responsePromise;
+          const status = res.status();
+          if (status === 401 || status === 403) {
+            return {
+              ok: false as const,
+              runStatus: 'challenge_or_auth_required' as const,
+              errorMessage: `Facebook Marketplace GraphQL pagination blocked with HTTP ${status}.`,
+            };
+          }
+
+          const payloads = await parseGraphqlResponseBody(res);
+          let feedUnits: z.infer<typeof FacebookFeedUnitsSchema> | null = null;
+          let hasAuthError = false;
+          for (const payload of payloads) {
+            if (hasRelayAuthError(payload)) {
+              hasAuthError = true;
+            }
+            const found = findFeedUnitsInTree(payload);
+            if (found) {
+              feedUnits = found;
+              break;
+            }
+          }
+
+          if (hasAuthError) {
+            return {
+              ok: false as const,
+              runStatus: 'challenge_or_auth_required' as const,
+              errorMessage:
+                'Facebook Marketplace presented a login prompt or checkpoint during pagination.',
+            };
+          }
+
+          if (!feedUnits) {
+            const upstreamError = payloads
+              .map((payload) => summarizeUpstreamError(payload))
+              .find((detail): detail is string => Boolean(detail));
+            return {
+              ok: false as const,
+              runStatus: 'parse_error' as const,
+              errorMessage: upstreamError
+                ? `Unrecognized CometMarketplaceSearchContentPaginationQuery response for ${hub.label} (${upstreamError}).`
+                : `Unrecognized CometMarketplaceSearchContentPaginationQuery response for ${hub.label}.`,
+            };
+          }
+
+          const normalized = normalizeFeedUnits(
+            feedUnits,
+            hub.slug,
+            unifiedFilters,
+            hub.rankOffset,
+            seenIds,
+          );
+          if (normalized.runStatus === 'parse_error') {
+            return {
+              ok: false as const,
+              runStatus: 'parse_error' as const,
+              errorMessage: normalized.errorMessage ?? 'Facebook Marketplace parse error.',
+              droppedMalformedCount: normalized.droppedMalformedCount,
+            };
+          }
+
+          return {
+            ok: true as const,
+            listings: normalized.listings,
+            droppedMalformedCount: normalized.droppedMalformedCount,
+            endCursor: normalized.endCursor,
+            hasNextPage: normalized.hasNextPage,
+            rawEdgeCount: normalized.rawEdgeCount,
+          };
+        },
+        { signal: controller.signal, pageKey: hub.slug },
       );
     } catch (err) {
       if (signal?.aborted) {
@@ -1323,6 +1327,8 @@ export class FacebookAdapter implements MarketplaceAdapter {
             ? err.message
             : `Facebook Marketplace load-more failed for ${hub.label}.`,
       };
+    } finally {
+      cleanup();
     }
   }
 

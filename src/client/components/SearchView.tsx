@@ -793,19 +793,27 @@ export function SearchView({
 
   const handleOpenBrowserSession = async (mp: BrowserMarketplaceId, url?: string) => {
     setSessionNotice(null);
-    const response = await fetchImpl(`/api/browser/${mp}/open-session`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(url ? { url } : {}),
-    });
-    if (!response.ok) {
-      const errJson = (await response.json().catch(() => ({}))) as { error?: string };
+    try {
+      const response = await fetchImpl(`/api/browser/${mp}/open-session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(url ? { url } : {}),
+      });
+      if (!response.ok) {
+        const errJson = (await response.json().catch(() => ({}))) as { error?: string };
+        setSessionNotice(
+          errJson.error ?? `Could not open ${MARKETPLACE_LABELS[mp]} browser session.`,
+        );
+        return;
+      }
+      setSessionNotice(`Opened ${MARKETPLACE_LABELS[mp]} browser session.`);
+    } catch (err) {
       setSessionNotice(
-        errJson.error ?? `Could not open ${MARKETPLACE_LABELS[mp]} browser session.`,
+        err instanceof Error
+          ? err.message
+          : `Could not open ${MARKETPLACE_LABELS[mp]} browser session.`,
       );
-      return;
     }
-    setSessionNotice(`Opened ${MARKETPLACE_LABELS[mp]} browser session.`);
   };
 
   const allListings = listingPages.flat();

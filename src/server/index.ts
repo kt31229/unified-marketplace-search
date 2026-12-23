@@ -2,7 +2,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { FetchLike } from './adapters/types.ts';
 import { buildLocalUrl, checkUmsHealth, defaultOpenUrl } from './launch-helpers.ts';
+import { getServerLogPath } from './paths.ts';
 import { parseServerPort, type RunningServer, startServer } from './server.ts';
+import { createServerLogger, installConsoleLogTee } from './server-logger.ts';
 import { shouldEnableTray, startWindowsTray, type TrayHandle } from './tray-manager.ts';
 
 export interface RunServerEntrypointOptions {
@@ -65,6 +67,12 @@ export async function runServerEntrypoint(
   }
 
   const running = await startServerImpl({ env, port });
+  if (running.appInstance?.dataDir) {
+    const restoreConsoleTee = installConsoleLogTee(
+      createServerLogger(getServerLogPath(running.appInstance.dataDir)),
+    );
+    running.registerTeardown(restoreConsoleTee);
+  }
   log(`Unified Marketplace Search listening on ${running.url}`);
   log(`Data directory: ${running.appInstance.dataDir}`);
 

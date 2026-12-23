@@ -348,8 +348,10 @@ describe('runServerEntrypoint (npm start)', () => {
       port: 4173,
       dataDir: 'C:\\data',
     });
-    expect(teardowns).toHaveLength(1);
-    await teardowns[0]?.();
+    expect(teardowns).toHaveLength(2);
+    for (const teardown of teardowns) {
+      await teardown();
+    }
     expect(stopTray).toHaveBeenCalledTimes(1);
   });
 

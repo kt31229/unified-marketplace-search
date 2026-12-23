@@ -76,7 +76,16 @@ describe('startServer lifecycle & 127.0.0.1 binding', () => {
     const baseUrl = `http://127.0.0.1:${addr.port}`;
     const healthRes = await fetch(`${baseUrl}/api/health`);
     expect(healthRes.status).toBe(200);
-    expect(await healthRes.json()).toEqual({ ok: true, bindHost: '127.0.0.1' });
+    expect(await healthRes.json()).toEqual({
+      ok: true,
+      bindHost: '127.0.0.1',
+      logPath: path.join(dataDir, 'logs', 'server.log'),
+      browserSessions: {
+        facebook: { activeContext: false, mode: null, inUse: false, lastUsedAtMs: 0 },
+        poshmark: { activeContext: false, mode: null, inUse: false, lastUsedAtMs: 0 },
+        mercari: { activeContext: false, mode: null, inUse: false, lastUsedAtMs: 0 },
+      },
+    });
 
     const openAppRes = await fetch(`${baseUrl}/api/system/open-app`, { method: 'POST' });
     expect(openAppRes.status).toBe(200);

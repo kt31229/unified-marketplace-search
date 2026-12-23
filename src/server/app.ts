@@ -32,9 +32,10 @@ import type { ClockFn, FetchLike, MarketplaceAdapter, SleepFn } from './adapters
 import { BrowserSessionManager, type BrowserTransport } from './browser-session-manager.ts';
 import { type AppDatabase, openDatabase } from './db.ts';
 import { defaultOpenFolder, defaultOpenUrl } from './launch-helpers.ts';
-import { ensureBaseDirectories, getProfileDir, resolveDataDir } from './paths.ts';
+import { ensureBaseDirectories, getProfileDir, getServerLogPath, resolveDataDir } from './paths.ts';
 import { SearchOrchestrator } from './search-orchestrator.ts';
 import { type RawEbayCredentials, SecretsStore } from './secrets.ts';
+import { createServerLogger } from './server-logger.ts';
 import { ThumbnailCache } from './thumbnails.ts';
 import { VisionSidecarManager, type VisionSidecarTransport } from './vision-sidecar-manager.ts';
 import {
@@ -121,6 +122,7 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
 
   const database = openDatabase(dataDir);
   const secretsStore = new SecretsStore(dataDir, env);
+  const serverLogger = createServerLogger(getServerLogPath(dataDir), { clock: deps.clock });
   const thumbnailCache = new ThumbnailCache({
     dataDir,
     watchlist: database.watchlist,
@@ -137,6 +139,7 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
       transport: deps.browserTransport,
       idleTimeoutMs: deps.browserIdleTimeoutMs,
       clock: deps.clock,
+      onLog: (level, message) => serverLogger.log(level, 'browser', message),
     });
 
   const registerTeardown = (hook: TeardownHook) => {
@@ -225,7 +228,12 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
   const app = new Hono();
 
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, bindHost: '127.0.0.1' });
+    return c.json({
+      ok: true,
+      bindHost: '127.0.0.1',
+      logPath: serverLogger.logPath,
+      browserSessions: browserSessionManager.getSlotDiagnostics(),
+    });
   });
 
   app.get('/api/settings', (c) => {
@@ -710,9 +718,11 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
       }
       orchestrator.clearMarketplaceChallenge(mpParsed.data);
     } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'Failed to open browser session.';
+      serverLogger.log('error', 'api', `open-session failed for ${mpParsed.data}: ${errorMessage}`);
       return c.json(
         {
-          error: err instanceof Error ? err.message : 'Failed to open browser session.',
+          error: errorMessage,
           marketplace: mpParsed.data,
         },
         400,
