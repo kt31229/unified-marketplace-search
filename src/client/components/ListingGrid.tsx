@@ -206,6 +206,8 @@ function VisualComparisonDialog({
   const totalPct = Math.round(vm.score * 100);
   const patchPct = Math.round(vm.patchScore * 100);
   const colorPct = Math.round(vm.colorScore * 100);
+  const localPct = vm.localScore != null ? Math.round(vm.localScore * 100) : null;
+  const localMatcherLabel = vm.localMatcher?.trim() || null;
 
   return (
     <dialog
@@ -269,6 +271,13 @@ function VisualComparisonDialog({
           <span>
             CIELAB color: <strong>{colorPct}%</strong>
           </span>
+          {localPct !== null ? (
+            <span>
+              {localMatcherLabel ?? 'Local match'}: <strong>{localPct}%</strong>
+            </span>
+          ) : vm.localScore === null && localMatcherLabel ? (
+            <span className="text-slate-500">{localMatcherLabel}: skipped</span>
+          ) : null}
         </div>
       </div>
     </dialog>

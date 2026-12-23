@@ -15,6 +15,7 @@ if not exist "node_modules" (
 
 if not exist "dist\server\index.js" goto :build_dist
 if not exist "dist\server\launcher.js" goto :build_dist
+if not exist "dist\server\tray-action.js" goto :build_dist
 if not exist "dist\client\index.html" goto :build_dist
 goto :launch
 
@@ -27,5 +28,5 @@ if errorlevel 1 (
 )
 
 :launch
-node "dist\server\launcher.js"
+node "dist\server\launcher.js" %*
 exit /b %ERRORLEVEL%

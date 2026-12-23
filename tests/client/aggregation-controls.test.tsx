@@ -4,14 +4,14 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/client/App.tsx';
+import { createDefaultAppSettings, type SettingsResponse } from '../../src/shared/index.ts';
 import {
-  createDefaultAppSettings,
-  type Listing,
-  type MarketplaceId,
-  type MarketplaceStatus,
-  type SettingsResponse,
-  type TranslationDiagnostic,
-} from '../../src/shared/index.ts';
+  createSseResponse,
+  encodeSseEvent,
+  makeDiagnostics,
+  makeListing,
+  makeStatuses,
+} from './helpers/search-fixtures.ts';
 
 afterEach(() => {
   cleanup();
@@ -46,86 +46,6 @@ function createMockSettingsResponse(): SettingsResponse {
   };
 }
 
-function encodeSseEvent(event: string, data: unknown): Uint8Array {
-  return new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function createSseResponse(events: Array<{ event: string; data: unknown }>): Response {
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const evt of events) {
-        controller.enqueue(encodeSseEvent(evt.event, evt.data));
-      }
-      controller.close();
-    },
-  });
-  return new Response(stream, {
-    status: 200,
-    headers: { 'Content-Type': 'text/event-stream' },
-  });
-}
-
-function makeDiagnostics(
-  marketplaces: MarketplaceId[],
-): Partial<Record<MarketplaceId, TranslationDiagnostic>> {
-  const map: Partial<Record<MarketplaceId, TranslationDiagnostic>> = {};
-  for (const mp of marketplaces) {
-    map[mp] = {
-      marketplace: mp,
-      status: 'exact',
-      notices: [],
-      nativeSearchUrl: `https://example.com/search/${mp}`,
-    };
-  }
-  return map;
-}
-
-function makeStatuses(
-  marketplaces: MarketplaceId[],
-  overrides: Partial<Record<MarketplaceId, Partial<MarketplaceStatus>>> = {},
-): Partial<Record<MarketplaceId, MarketplaceStatus>> {
-  const map: Partial<Record<MarketplaceId, MarketplaceStatus>> = {};
-  for (const mp of marketplaces) {
-    map[mp] = {
-      marketplace: mp,
-      runStatus: 'success',
-      translationStatus: 'exact',
-      notices: [],
-      nativeSearchUrl: `https://example.com/search/${mp}`,
-      loadedCount: 1,
-      droppedMalformedCount: 0,
-      errorMessage: null,
-      ...overrides[mp],
-    };
-  }
-  return map;
-}
-
-function makeListing(
-  marketplace: MarketplaceId,
-  id: string,
-  overrides: Partial<Listing> = {},
-): Listing {
-  return {
-    marketplace,
-    marketplaceListingId: id,
-    url: `https://example.com/${marketplace}/${id}`,
-    title: `${marketplace} ${id}`,
-    price: 50,
-    shippingPrice: 0,
-    shippingType: 'free',
-    listingFormat: 'fixed_price',
-    bidCount: null,
-    buyNowPrice: null,
-    thumbnailUrl: `https://example.com/${id}.jpg`,
-    conditionLabel: 'Good',
-    locationLabel: 'Seattle, WA',
-    listedAt: '2026-11-22T00:00:00Z',
-    adapterRank: 1,
-    ...overrides,
-  };
-}
-
 describe('Scroll-safe merge pill, gold New badges, and post-run controls', () => {
   it('latches pending batches behind merge pill when scrolled >450px, stays latched on scroll back to top, marks merged and load-more cards with persistent gold New badges, and clears on new run', async () => {
     let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -147,21 +67,27 @@ describe('Scroll-safe merge pill, gold New badges, and post-run controls', () =>
             start(controller) {
               streamController = controller;
               controller.enqueue(
-                encodeSseEvent('run_started', {
-                  searchRunId: 'run-scroll-1',
-                  diagnostics: makeDiagnostics(['ebay', 'poshmark']),
-                  statuses: makeStatuses(['ebay', 'poshmark'], {
-                    ebay: { runStatus: 'running', loadedCount: 0 },
-                    poshmark: { runStatus: 'running', loadedCount: 0 },
-                  }),
+                encodeSseEvent({
+                  event: 'run_started',
+                  data: {
+                    searchRunId: 'run-scroll-1',
+                    diagnostics: makeDiagnostics(['ebay', 'poshmark']),
+                    statuses: makeStatuses(['ebay', 'poshmark'], {
+                      ebay: { runStatus: 'running', loadedCount: 0 },
+                      poshmark: { runStatus: 'running', loadedCount: 0 },
+                    }),
+                  },
                 }),
               );
               controller.enqueue(
-                encodeSseEvent('listings_batch', {
-                  searchRunId: 'run-scroll-1',
-                  marketplace: 'ebay',
-                  listings: [makeListing('ebay', 'e1', { title: 'Initial eBay Coat' })],
-                  hasMore: true,
+                encodeSseEvent({
+                  event: 'listings_batch',
+                  data: {
+                    searchRunId: 'run-scroll-1',
+                    marketplace: 'ebay',
+                    listings: [makeListing('ebay', 'e1', { title: 'Initial eBay Coat' })],
+                    hasMore: true,
+                  },
                 }),
               );
             },
@@ -247,20 +173,26 @@ describe('Scroll-safe merge pill, gold New badges, and post-run controls', () =>
     // Streaming batch arrives while scrolled down -> buffered behind merge pill, NOT in grid
     await act(async () => {
       streamController?.enqueue(
-        encodeSseEvent('listings_batch', {
-          searchRunId: 'run-scroll-1',
-          marketplace: 'poshmark',
-          listings: [
-            makeListing('poshmark', 'p1', { title: 'Buffered Poshmark Parka', adapterRank: 1 }),
-            makeListing('poshmark', 'p2', { title: 'Buffered Poshmark Fleece', adapterRank: 2 }),
-          ],
-          hasMore: false,
+        encodeSseEvent({
+          event: 'listings_batch',
+          data: {
+            searchRunId: 'run-scroll-1',
+            marketplace: 'poshmark',
+            listings: [
+              makeListing('poshmark', 'p1', { title: 'Buffered Poshmark Parka', adapterRank: 1 }),
+              makeListing('poshmark', 'p2', { title: 'Buffered Poshmark Fleece', adapterRank: 2 }),
+            ],
+            hasMore: false,
+          },
         }),
       );
       streamController?.enqueue(
-        encodeSseEvent('run_complete', {
-          searchRunId: 'run-scroll-1',
-          statuses: makeStatuses(['ebay', 'poshmark']),
+        encodeSseEvent({
+          event: 'run_complete',
+          data: {
+            searchRunId: 'run-scroll-1',
+            statuses: makeStatuses(['ebay', 'poshmark']),
+          },
         }),
       );
       streamController?.close();
@@ -412,7 +344,7 @@ describe('Scroll-safe merge pill, gold New badges, and post-run controls', () =>
               searchRunId: 'run-controls-1',
               status: makeStatuses(['mercari'], {
                 mercari: { runStatus: 'running', loadedCount: 0 },
-              }).mercari,
+              }).mercari!,
             },
           },
           {
@@ -621,35 +553,44 @@ describe('Scroll-safe merge pill, gold New badges, and post-run controls', () =>
           start(controller) {
             streamController = controller;
             controller.enqueue(
-              encodeSseEvent('run_started', {
-                searchRunId: 'run-mid-stream',
-                diagnostics: makeDiagnostics(['ebay', 'facebook']),
-                statuses: makeStatuses(['ebay', 'facebook'], {
-                  ebay: { runStatus: 'running', loadedCount: 0 },
-                  facebook: {
-                    runStatus: 'running',
-                    loadedCount: 0,
-                    completedCities: 1,
-                    totalCities: 4,
-                    currentCityLabel: 'Seattle, WA',
-                  },
-                }),
+              encodeSseEvent({
+                event: 'run_started',
+                data: {
+                  searchRunId: 'run-mid-stream',
+                  diagnostics: makeDiagnostics(['ebay', 'facebook']),
+                  statuses: makeStatuses(['ebay', 'facebook'], {
+                    ebay: { runStatus: 'running', loadedCount: 0 },
+                    facebook: {
+                      runStatus: 'running',
+                      loadedCount: 0,
+                      completedCities: 1,
+                      totalCities: 4,
+                      currentCityLabel: 'Seattle, WA',
+                    },
+                  }),
+                },
               }),
             );
             controller.enqueue(
-              encodeSseEvent('listings_batch', {
-                searchRunId: 'run-mid-stream',
-                marketplace: 'ebay',
-                listings: [makeListing('ebay', 'e-live', { title: 'Live eBay Jacket' })],
-                hasMore: false,
+              encodeSseEvent({
+                event: 'listings_batch',
+                data: {
+                  searchRunId: 'run-mid-stream',
+                  marketplace: 'ebay',
+                  listings: [makeListing('ebay', 'e-live', { title: 'Live eBay Jacket' })],
+                  hasMore: false,
+                },
               }),
             );
             controller.enqueue(
-              encodeSseEvent('marketplace_status', {
-                searchRunId: 'run-mid-stream',
-                status: makeStatuses(['ebay'], {
-                  ebay: { runStatus: 'success', loadedCount: 1 },
-                }).ebay,
+              encodeSseEvent({
+                event: 'marketplace_status',
+                data: {
+                  searchRunId: 'run-mid-stream',
+                  status: makeStatuses(['ebay'], {
+                    ebay: { runStatus: 'success', loadedCount: 1 },
+                  }).ebay!,
+                },
               }),
             );
             // Leave stream open so Facebook is still sweeping (isStreaming === true)
@@ -694,9 +635,12 @@ describe('Scroll-safe merge pill, gold New badges, and post-run controls', () =>
     // Cleanly close stream
     await act(async () => {
       streamController?.enqueue(
-        encodeSseEvent('run_complete', {
-          searchRunId: 'run-mid-stream',
-          statuses: makeStatuses(['ebay', 'facebook']),
+        encodeSseEvent({
+          event: 'run_complete',
+          data: {
+            searchRunId: 'run-mid-stream',
+            statuses: makeStatuses(['ebay', 'facebook']),
+          },
         }),
       );
       streamController?.close();

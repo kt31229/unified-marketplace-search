@@ -114,3 +114,33 @@ export async function defaultOpenUrl(
   });
   child.unref();
 }
+
+export interface DefaultOpenFolderDeps {
+  spawnImpl?: typeof spawn;
+}
+
+export async function defaultOpenFolder(
+  folderPath: string,
+  platform: NodeJS.Platform = process.platform,
+  deps: DefaultOpenFolderDeps = {},
+): Promise<void> {
+  const spawnImpl = deps.spawnImpl ?? spawn;
+
+  if (platform === 'win32') {
+    const resolved = path.win32.resolve(folderPath);
+    const child = spawnImpl('explorer.exe', [resolved], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    return;
+  }
+
+  const resolved = path.posix.resolve(folderPath);
+  const cmd = platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawnImpl(cmd, [resolved], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+}

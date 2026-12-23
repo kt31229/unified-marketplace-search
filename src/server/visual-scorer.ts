@@ -406,6 +406,10 @@ export class VisualScorer {
         score: match.score,
         patchScore: match.patchScore,
         colorScore: match.colorScore,
+        ...(match.localScore !== undefined ? { localScore: match.localScore } : {}),
+        ...(typeof match.localMatcher === 'string' && match.localMatcher.length > 0
+          ? { localMatcher: match.localMatcher }
+          : {}),
         targetId: match.targetId,
         targetName: match.targetName,
         referenceImageId: match.referenceImageId,

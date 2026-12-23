@@ -16,6 +16,7 @@ export interface SpawnedServerHandle {
 
 export interface LaunchAppOptions {
   port?: number;
+  argv?: string[];
   env?: NodeJS.ProcessEnv;
   serverEntryPath?: string;
   fetchImpl?: FetchLike;
@@ -120,8 +121,10 @@ export async function launchApp(options: LaunchAppOptions = {}): Promise<LaunchA
   const pollIntervalMs = options.pollIntervalMs ?? 150;
   const serverEntryPath =
     options.serverEntryPath ?? path.resolve(process.cwd(), 'dist', 'server', 'index.js');
+  const argv = options.argv ?? process.argv.slice(2);
+  const serverArgs = argv.includes('--no-tray') ? ['--no-open', '--no-tray'] : ['--no-open'];
 
-  const child = spawnServer(serverEntryPath, env, ['--no-open']);
+  const child = spawnServer(serverEntryPath, env, serverArgs);
   let earlyExitCode: number | null | undefined;
   void child.exitedEarly?.then((code) => {
     earlyExitCode = code;

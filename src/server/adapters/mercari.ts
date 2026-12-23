@@ -24,7 +24,7 @@ import type {
 } from './types.ts';
 import {
   collectPhotoUrls,
-  createTimeoutRace,
+  createTimeoutAbortController,
   formatErrorWithUpstreamDetail,
   isTimeoutError,
 } from './utils.ts';
@@ -346,7 +346,6 @@ function isChallengeText(url: string, title: string, html?: string): boolean {
     if (
       lowerHtml.includes('cf-turnstile') ||
       lowerHtml.includes('challenges.cloudflare.com') ||
-      lowerHtml.includes('cdn-cgi/challenge-platform') ||
       lowerHtml.includes('px-captcha') ||
       lowerHtml.includes('g-recaptcha') ||
       lowerHtml.includes('h-captcha') ||
@@ -564,14 +563,17 @@ export class MercariAdapter implements MarketplaceAdapter {
     const deadlineMs = this.clock() + this.timeoutMs;
     const remainingMs = () => Math.max(1, deadlineMs - this.clock());
 
+    const { controller, cleanup } = createTimeoutAbortController(
+      this.timeoutMs,
+      context.signal,
+      'Mercari',
+    );
+
     try {
-      return await createTimeoutRace(
-        this.browserSessionManager.runInBackgroundPage('mercari', (page) => fn(page, remainingMs), {
-          signal: context.signal,
-        }),
-        this.timeoutMs,
-        context.signal,
-        'Mercari',
+      return await this.browserSessionManager.runInBackgroundPage(
+        'mercari',
+        (page) => fn(page, remainingMs),
+        { signal: controller.signal },
       );
     } catch (err) {
       if (context.signal?.aborted) {
@@ -599,6 +601,8 @@ export class MercariAdapter implements MarketplaceAdapter {
         hasMore: false,
         errorMessage: err instanceof Error ? err.message : 'Mercari browser error.',
       };
+    } finally {
+      cleanup();
     }
   }
 

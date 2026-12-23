@@ -26,6 +26,48 @@ export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+export function createTimeoutAbortController(
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+  label = 'Marketplace',
+): { controller: AbortController; cleanup: () => void } {
+  const controller = new AbortController();
+  if (parentSignal?.aborted) {
+    controller.abort(parentSignal.reason ?? new DOMException('Aborted', 'AbortError'));
+    return { controller, cleanup: () => undefined };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    timer = null;
+    controller.abort(
+      Object.assign(new Error(`${label} request timed out after ${timeoutMs}ms`), {
+        isTimeout: true,
+      }),
+    );
+  }, timeoutMs);
+
+  const onParentAbort = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    controller.abort(parentSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
+  };
+
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+  return {
+    controller,
+    cleanup: () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
 export function createTimeoutRace<T>(
   promise: Promise<T>,
   timeoutMs: number,

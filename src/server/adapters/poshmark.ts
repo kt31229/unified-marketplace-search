@@ -22,7 +22,7 @@ import type {
 } from './types.ts';
 import {
   collectPhotoUrls,
-  createTimeoutRace,
+  createTimeoutAbortController,
   formatErrorWithUpstreamDetail,
   isTimeoutError,
 } from './utils.ts';
@@ -565,120 +565,113 @@ export class PoshmarkAdapter implements MarketplaceAdapter {
     const deadlineMs = this.clock() + this.timeoutMs;
     const remainingMs = () => Math.max(1, deadlineMs - this.clock());
 
+    const { controller, cleanup } = createTimeoutAbortController(
+      this.timeoutMs,
+      context.signal,
+      'Poshmark',
+    );
+
     try {
-      return await createTimeoutRace(
-        this.browserSessionManager.runInBackgroundPage(
-          'poshmark',
-          async (page) => {
-            const currentUrl = page.url();
-            const needsNavigation =
-              requireNavigation ||
-              (!currentUrl.startsWith('https://poshmark.com/') &&
-                !currentUrl.startsWith('https://www.poshmark.com/'));
+      return await this.browserSessionManager.runInBackgroundPage(
+        'poshmark',
+        async (page) => {
+          const currentUrl = page.url();
+          const needsNavigation =
+            requireNavigation ||
+            (!currentUrl.startsWith('https://poshmark.com/') &&
+              !currentUrl.startsWith('https://www.poshmark.com/'));
 
-            if (needsNavigation) {
-              const navResponse = await page.goto(nativeQuery.searchUrl, {
-                waitUntil: 'domcontentloaded',
-                timeout: remainingMs(),
-              });
+          if (needsNavigation) {
+            const navResponse = await page.goto(nativeQuery.searchUrl, {
+              waitUntil: 'domcontentloaded',
+              timeout: remainingMs(),
+            });
 
-              const navStatus = navResponse?.status();
-              if (navStatus === 403 || navStatus === 401) {
-                return {
-                  runStatus: 'challenge_or_auth_required',
-                  listings: [],
-                  droppedMalformedCount: 0,
-                  hasMore: false,
-                  errorMessage: `Poshmark returned HTTP ${navStatus} on /search.`,
-                };
-              }
-
-              const title = await page.title().catch(() => '');
-              const html = await page.content().catch(() => '');
-              if (isChallengeText(page.url(), title, html)) {
-                return {
-                  runStatus: 'challenge_or_auth_required',
-                  listings: [],
-                  droppedMalformedCount: 0,
-                  hasMore: false,
-                  errorMessage: 'Poshmark presented a CAPTCHA or login challenge.',
-                };
-              }
-            }
-
-            const endpointUrl = buildVmRestEndpointUrl(requestPayload);
-            const fetchResult = await runInPageVmRestFetch(page, endpointUrl, remainingMs());
-
-            if (
-              fetchResult.isChallengeDom ||
-              fetchResult.status === 403 ||
-              fetchResult.status === 401
-            ) {
+            const navStatus = navResponse?.status();
+            if (navStatus === 403 || navStatus === 401) {
               return {
                 runStatus: 'challenge_or_auth_required',
                 listings: [],
                 droppedMalformedCount: 0,
                 hasMore: false,
-                errorMessage:
-                  fetchResult.status === 403 || fetchResult.status === 401
-                    ? `Poshmark blocked request with HTTP ${fetchResult.status}.`
-                    : 'Poshmark presented a CAPTCHA or security challenge.',
+                errorMessage: `Poshmark returned HTTP ${navStatus} on /search.`,
               };
             }
 
-            if (fetchResult.timedOut) {
+            const title = await page.title().catch(() => '');
+            const html = await page.content().catch(() => '');
+            if (isChallengeText(page.url(), title, html)) {
               return {
-                runStatus: 'timeout',
+                runStatus: 'challenge_or_auth_required',
                 listings: [],
                 droppedMalformedCount: 0,
                 hasMore: false,
-                errorMessage: `Poshmark request timed out after ${this.timeoutMs}ms.`,
+                errorMessage: 'Poshmark presented a CAPTCHA or login challenge.',
               };
             }
+          }
 
-            if (fetchResult.networkError) {
-              return {
-                runStatus: 'network_error',
-                listings: [],
-                droppedMalformedCount: 0,
-                hasMore: false,
-                errorMessage: fetchResult.networkError,
-              };
-            }
+          const endpointUrl = buildVmRestEndpointUrl(requestPayload);
+          const fetchResult = await runInPageVmRestFetch(page, endpointUrl, remainingMs());
 
-            let rawPayload = fetchResult.body;
-            if (!fetchResult.ok) {
-              // Facet fallback: when direct /vm-rest/posts rejects facets (e.g. 400/422), try in-page sort/filter interaction
-              if (fetchResult.status === 400 || fetchResult.status === 422) {
-                const fallback = await tryInPageSortFallback(
-                  page,
-                  nativeQuery.sortOrder,
-                  remainingMs(),
-                );
-                if (fallback) {
-                  if (fallback.status === 403 || fallback.status === 401) {
-                    return {
-                      runStatus: 'challenge_or_auth_required',
-                      listings: [],
-                      droppedMalformedCount: 0,
-                      hasMore: false,
-                      errorMessage: `Poshmark blocked fallback request with HTTP ${fallback.status}.`,
-                    };
-                  }
-                  if (fallback.status >= 200 && fallback.status < 300) {
-                    rawPayload = fallback.body;
-                  } else {
-                    return {
-                      runStatus: 'parse_error',
-                      listings: [],
-                      droppedMalformedCount: 0,
-                      hasMore: false,
-                      errorMessage: formatErrorWithUpstreamDetail(
-                        `Poshmark /vm-rest/posts returned HTTP ${fallback.status}.`,
-                        fallback.body,
-                      ),
-                    };
-                  }
+          if (
+            fetchResult.isChallengeDom ||
+            fetchResult.status === 403 ||
+            fetchResult.status === 401
+          ) {
+            return {
+              runStatus: 'challenge_or_auth_required',
+              listings: [],
+              droppedMalformedCount: 0,
+              hasMore: false,
+              errorMessage:
+                fetchResult.status === 403 || fetchResult.status === 401
+                  ? `Poshmark blocked request with HTTP ${fetchResult.status}.`
+                  : 'Poshmark presented a CAPTCHA or security challenge.',
+            };
+          }
+
+          if (fetchResult.timedOut) {
+            return {
+              runStatus: 'timeout',
+              listings: [],
+              droppedMalformedCount: 0,
+              hasMore: false,
+              errorMessage: `Poshmark request timed out after ${this.timeoutMs}ms.`,
+            };
+          }
+
+          if (fetchResult.networkError) {
+            return {
+              runStatus: 'network_error',
+              listings: [],
+              droppedMalformedCount: 0,
+              hasMore: false,
+              errorMessage: fetchResult.networkError,
+            };
+          }
+
+          let rawPayload = fetchResult.body;
+          if (!fetchResult.ok) {
+            // Facet fallback: when direct /vm-rest/posts rejects facets (e.g. 400/422), try in-page sort/filter interaction
+            if (fetchResult.status === 400 || fetchResult.status === 422) {
+              const fallback = await tryInPageSortFallback(
+                page,
+                nativeQuery.sortOrder,
+                remainingMs(),
+              );
+              if (fallback) {
+                if (fallback.status === 403 || fallback.status === 401) {
+                  return {
+                    runStatus: 'challenge_or_auth_required',
+                    listings: [],
+                    droppedMalformedCount: 0,
+                    hasMore: false,
+                    errorMessage: `Poshmark blocked fallback request with HTTP ${fallback.status}.`,
+                  };
+                }
+                if (fallback.status >= 200 && fallback.status < 300) {
+                  rawPayload = fallback.body;
                 } else {
                   return {
                     runStatus: 'parse_error',
@@ -686,29 +679,37 @@ export class PoshmarkAdapter implements MarketplaceAdapter {
                     droppedMalformedCount: 0,
                     hasMore: false,
                     errorMessage: formatErrorWithUpstreamDetail(
-                      `Poshmark /vm-rest/posts returned HTTP ${fetchResult.status}.`,
-                      fetchResult.body,
+                      `Poshmark /vm-rest/posts returned HTTP ${fallback.status}.`,
+                      fallback.body,
                     ),
                   };
                 }
               } else {
                 return {
-                  runStatus: 'network_error',
+                  runStatus: 'parse_error',
                   listings: [],
                   droppedMalformedCount: 0,
                   hasMore: false,
-                  errorMessage: `Poshmark /vm-rest/posts returned HTTP ${fetchResult.status}.`,
+                  errorMessage: formatErrorWithUpstreamDetail(
+                    `Poshmark /vm-rest/posts returned HTTP ${fetchResult.status}.`,
+                    fetchResult.body,
+                  ),
                 };
               }
+            } else {
+              return {
+                runStatus: 'network_error',
+                listings: [],
+                droppedMalformedCount: 0,
+                hasMore: false,
+                errorMessage: `Poshmark /vm-rest/posts returned HTTP ${fetchResult.status}.`,
+              };
             }
+          }
 
-            return normalizePoshmarkEnvelope(rawPayload, nativeQuery, unifiedFilters, rankOffset);
-          },
-          { signal: context.signal },
-        ),
-        this.timeoutMs,
-        context.signal,
-        'Poshmark',
+          return normalizePoshmarkEnvelope(rawPayload, nativeQuery, unifiedFilters, rankOffset);
+        },
+        { signal: controller.signal },
       );
     } catch (err) {
       if (context.signal?.aborted) {
@@ -736,6 +737,8 @@ export class PoshmarkAdapter implements MarketplaceAdapter {
         hasMore: false,
         errorMessage: err instanceof Error ? err.message : 'Poshmark browser error.',
       };
+    } finally {
+      cleanup();
     }
   }
 

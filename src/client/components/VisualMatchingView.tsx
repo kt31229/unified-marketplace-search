@@ -198,6 +198,26 @@ export function VisualMatchingView({
         </div>
       </header>
 
+      <section
+        aria-label="Reference Image filename conventions"
+        className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600"
+      >
+        <p className="m-0 font-semibold text-slate-800">Reference Image filename keywords</p>
+        <ul className="m-0 mt-1 list-disc space-y-0.5 pl-4">
+          <li>
+            <code className="rounded bg-amber-100 px-1 py-0.25 text-amber-900">swatch</code> —
+            Filenames containing <code>swatch</code> (case-insensitive) are labeled and processed as
+            swatches, skipping foreground auto-masking and cropping so the full frame is matched.
+          </li>
+          <li>
+            <code className="rounded bg-violet-100 px-1 py-0.25 text-violet-900">texture</code> —
+            Filenames containing <code>texture</code> (case-insensitive, including{' '}
+            <code>textures</code>) are labeled and processed as textures, skipping Stage 2 local
+            feature reranking for repeating or geometric prints (such as stripes or plaid).
+          </li>
+        </ul>
+      </section>
+
       <div role="status" aria-live="polite" className="empty:hidden">
         {statusMessage && (
           <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
@@ -274,6 +294,11 @@ export function VisualMatchingView({
                         {target.swatchCount} {target.swatchCount === 1 ? 'swatch' : 'swatches'}
                       </span>
                     )}
+                    {(target.textureCount ?? 0) > 0 && (
+                      <span className="rounded-full bg-violet-50 border border-violet-200 px-2 py-0.5 text-[11px] font-medium text-violet-800 tabular">
+                        {target.textureCount} {target.textureCount === 1 ? 'texture' : 'textures'}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -319,11 +344,18 @@ export function VisualMatchingView({
                                 ? 'bg-amber-100 text-amber-800'
                                 : 'bg-slate-200 text-slate-700';
                             return (
-                              <span
-                                className={`shrink-0 rounded px-1 py-0.25 text-[9px] font-semibold ${badgeClass}`}
-                              >
-                                {badgeLabel}
-                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {img.isTexture && (
+                                  <span className="shrink-0 rounded bg-violet-100 px-1 py-0.25 text-[9px] font-semibold text-violet-800">
+                                    Texture
+                                  </span>
+                                )}
+                                <span
+                                  className={`shrink-0 rounded px-1 py-0.25 text-[9px] font-semibold ${badgeClass}`}
+                                >
+                                  {badgeLabel}
+                                </span>
+                              </div>
                             );
                           })()}
                         </div>

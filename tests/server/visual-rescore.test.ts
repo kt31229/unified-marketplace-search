@@ -7,6 +7,7 @@ import { type AppInstance, createApp } from '../../src/server/app.ts';
 import type {
   VisionSidecarEmbedding,
   VisionSidecarProcessHandle,
+  VisionSidecarScoreMatch,
   VisionSidecarScoreRequest,
   VisionSidecarTransport,
 } from '../../src/server/vision-sidecar-manager.ts';
@@ -98,6 +99,27 @@ describe('VisualEmbeddingCache', () => {
     expect(cache.has('https://img/a.jpg')).toBe(true);
     expect(cache.has('https://img/b.jpg')).toBe(false);
     expect(cache.has('https://img/c.jpg')).toBe(true);
+  });
+
+  it('preserves stage2PayloadBase64 (string and null) across get/set and evicts with LRU bounds', () => {
+    const cache = new VisualEmbeddingCache(2);
+    const embWithStage2: VisionSidecarEmbedding = {
+      ...makeEmbedding(1),
+      stage2PayloadBase64: 'c3RhZ2UyLXBheWxvYWQ=',
+    };
+    const embSkippedStage2: VisionSidecarEmbedding = {
+      ...makeEmbedding(2),
+      stage2PayloadBase64: null,
+    };
+
+    cache.set('https://img/s1.jpg', embWithStage2);
+    cache.set('https://img/s2.jpg', embSkippedStage2);
+    expect(cache.get('https://img/s1.jpg')?.stage2PayloadBase64).toBe('c3RhZ2UyLXBheWxvYWQ=');
+    expect(cache.get('https://img/s2.jpg')?.stage2PayloadBase64).toBeNull();
+
+    cache.set('https://img/s3.jpg', makeEmbedding(3));
+    expect(cache.has('https://img/s1.jpg')).toBe(false);
+    expect(cache.get('https://img/s2.jpg')?.stage2PayloadBase64).toBeNull();
   });
 });
 
@@ -422,6 +444,216 @@ describe('POST /api/searches/:runId/rescore', () => {
       body: JSON.stringify({}),
     });
     expect(missing.status).toBe(404);
+  });
+
+  it('replays cached stage2PayloadBase64 across sidecar idle-unload without re-downloading photos or persisting Listing data to disk', async () => {
+    const dataDir = createTempDir('ums-stage2-idle-unload-');
+    const refDir = createTempReferenceDir();
+    fs.mkdirSync(path.join(refDir, 't2'), { recursive: true });
+    fs.writeFileSync(path.join(refDir, 't2', 'ref2.png'), Buffer.from([137, 80, 78, 71]));
+
+    let startCount = 0;
+    const scoreCalls: VisionSidecarScoreRequest[] = [];
+    const transport: VisionSidecarTransport = {
+      isInstalled: () => true,
+      async start(): Promise<VisionSidecarProcessHandle> {
+        startCount += 1;
+        return {
+          async health() {
+            return {
+              status: 'ready',
+              gpuName: 'Stub GPU',
+              cudaAvailable: true,
+              modelsLoaded: true,
+              indexImageCount: 2,
+              indexTargetCount: 2,
+            };
+          },
+          async indexReferences() {
+            return {
+              targets: [],
+              totalImages: 2,
+              indexedCount: 2,
+              skippedCount: 0,
+              removedCount: 0,
+              elapsedMs: 1,
+            };
+          },
+          async scoreBatch(req) {
+            scoreCalls.push(req);
+            const activeTargetId = req.activeTargetIds?.[0] ?? 't1';
+            const results: Record<string, VisionSidecarScoreMatch | null> = {};
+            const embeddings: Record<string, VisionSidecarEmbedding> = {};
+            for (const listing of req.listings) {
+              const photo = listing.photos[0];
+              if (!photo) continue;
+              if (photo.imageBase64) {
+                embeddings[photo.photoUrl] = {
+                  ...makeEmbedding(0.5),
+                  stage2PayloadBase64: 'c3RhZ2UyLXBheWxvYWQ=',
+                };
+              }
+              results[listing.listingKey] = {
+                score: activeTargetId === 't2' ? 0.91 : 0.84,
+                patchScore: 0.88,
+                colorScore: 0.76,
+                localScore: activeTargetId === 't2' ? 0.89 : 0.84,
+                localMatcher: 'ALIKED+LightGlue',
+                localMatchCount: 29,
+                targetId: activeTargetId,
+                targetName: activeTargetId === 't2' ? 'Target 2' : 'Target 1',
+                referenceImageId: 'img-1',
+                referenceImageRelativePath: `${activeTargetId}/ref.png`,
+                matchedPhotoUrl: photo.photoUrl,
+                matchedPhotoIndex: 0,
+              };
+            }
+            return { results, embeddings };
+          },
+          async stop() {},
+        };
+      },
+    };
+
+    const ebayAdapter: MarketplaceAdapter = {
+      id: 'ebay',
+      translateFilters: () => ({
+        marketplace: 'ebay',
+        status: 'exact',
+        notices: [],
+        nativeSearchUrl: 'https://ebay.com',
+      }),
+      executeInitial: async () => ({
+        runStatus: 'success',
+        listings: [makeListing({ marketplaceListingId: '1' })],
+        droppedMalformedCount: 0,
+        hasMore: false,
+      }),
+      loadMore: async () => ({
+        runStatus: 'empty',
+        listings: [],
+        droppedMalformedCount: 0,
+        hasMore: false,
+      }),
+    };
+
+    const makeEmptyAdapter = (mp: MarketplaceId): MarketplaceAdapter => ({
+      id: mp,
+      translateFilters: () => ({
+        marketplace: mp,
+        status: 'exact',
+        notices: [],
+        nativeSearchUrl: `https://${mp}.com`,
+      }),
+      executeInitial: async () => ({
+        runStatus: 'unconfigured',
+        listings: [],
+        droppedMalformedCount: 0,
+        hasMore: false,
+      }),
+      loadMore: async () => ({
+        runStatus: 'empty',
+        listings: [],
+        droppedMalformedCount: 0,
+        hasMore: false,
+      }),
+    });
+
+    const visualPhotoFetch = vi.fn(
+      async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }),
+    );
+
+    const app = createApp({
+      dataDir,
+      visionSidecarTransport: transport,
+      visualPhotoFetch,
+      adapters: {
+        ebay: ebayAdapter,
+        poshmark: makeEmptyAdapter('poshmark'),
+        mercari: makeEmptyAdapter('mercari'),
+        facebook: makeEmptyAdapter('facebook'),
+      },
+    });
+    activeApps.push(app);
+
+    await app.app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { referenceImagesDir: refDir } }),
+    });
+
+    const searchRes = await app.app.request('/api/searches/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        keywords: 'pajamas',
+        unifiedFilters: createDefaultUnifiedFilter(createDefaultAppSettings()),
+        sortOrder: 'relevance',
+        marketplaces: ['ebay'],
+      }),
+    });
+    const sseText = await searchRes.text();
+    const runId = sseText.match(/"searchRunId":"([^"]+)"/)?.[1];
+    expect(runId).toBeTruthy();
+
+    // First rescore downloads photo once and caches Stage 1 + Stage 2 payload in memory
+    const rescore1 = await app.app.request(`/api/searches/${runId}/rescore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ referenceTargetIds: ['t1'] }),
+    });
+    expect(rescore1.status).toBe(200);
+    const body1 = (await rescore1.json()) as {
+      listings: Listing[];
+      cacheHits: number;
+      cacheMisses: number;
+    };
+    expect(startCount).toBe(1);
+    expect(visualPhotoFetch).toHaveBeenCalledTimes(1);
+    expect(body1.cacheHits).toBe(0);
+    expect(body1.cacheMisses).toBe(1);
+    expect(body1.listings[0]?.visualMatch).toMatchObject({
+      score: 0.84,
+      localScore: 0.84,
+      localMatcher: 'ALIKED+LightGlue',
+    });
+    expect('localMatchCount' in (body1.listings[0]?.visualMatch ?? {})).toBe(false);
+
+    // Simulate sidecar idle-unload
+    await app.visionSidecarManager.stop();
+
+    // Second rescore against t2 restarts sidecar, replays stage2PayloadBase64, and does 0 photo fetches
+    const rescore2 = await app.app.request(`/api/searches/${runId}/rescore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ referenceTargetIds: ['t2'] }),
+    });
+    expect(rescore2.status).toBe(200);
+    const body2 = (await rescore2.json()) as {
+      listings: Listing[];
+      cacheHits: number;
+      cacheMisses: number;
+    };
+    expect(startCount).toBe(2);
+    expect(visualPhotoFetch).toHaveBeenCalledTimes(1);
+    expect(body2.cacheHits).toBe(1);
+    expect(body2.cacheMisses).toBe(0);
+    expect(body2.listings[0]?.visualMatch).toMatchObject({
+      score: 0.91,
+      localScore: 0.89,
+      localMatcher: 'ALIKED+LightGlue',
+      targetId: 't2',
+    });
+
+    const secondScorePhoto = scoreCalls[1]?.listings[0]?.photos[0];
+    expect(secondScorePhoto?.imageBase64).toBeUndefined();
+    expect(secondScorePhoto?.embedding?.stage2PayloadBase64).toBe('c3RhZ2UyLXBheWxvYWQ=');
+
+    // No ephemeral Listing embedding/payload files written to dataDir
+    const dataFiles = fs.readdirSync(dataDir);
+    expect(dataFiles.some((name) => name.endsWith('.npz') || name.includes('embedding'))).toBe(
+      false,
+    );
   });
 
   it('clears existing visualMatch on rescore when sidecar fails', async () => {

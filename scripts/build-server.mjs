@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 
 await build({
-  entryPoints: ['src/server/index.ts', 'src/server/launcher.ts'],
+  entryPoints: ['src/server/index.ts', 'src/server/launcher.ts', 'src/server/tray-action.ts'],
   bundle: true,
   platform: 'node',
   target: 'node24',

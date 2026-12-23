@@ -2,14 +2,19 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { FetchLike } from './adapters/types.ts';
 import { buildLocalUrl, checkUmsHealth, defaultOpenUrl } from './launch-helpers.ts';
+import { getServerLogPath } from './paths.ts';
 import { parseServerPort, type RunningServer, startServer } from './server.ts';
+import { createServerLogger, installConsoleLogTee } from './server-logger.ts';
+import { shouldEnableTray, startWindowsTray, type TrayHandle } from './tray-manager.ts';
 
 export interface RunServerEntrypointOptions {
   argv?: string[];
   env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
   fetchImpl?: FetchLike;
   probeTimeoutMs?: number;
   startServerImpl?: typeof startServer;
+  startTrayImpl?: typeof startWindowsTray;
   openUrl?: (url: string) => Promise<void> | void;
   log?: (message: string) => void;
 }
@@ -62,8 +67,25 @@ export async function runServerEntrypoint(
   }
 
   const running = await startServerImpl({ env, port });
+  if (running.appInstance?.dataDir) {
+    const restoreConsoleTee = installConsoleLogTee(
+      createServerLogger(getServerLogPath(running.appInstance.dataDir)),
+    );
+    running.registerTeardown(restoreConsoleTee);
+  }
   log(`Unified Marketplace Search listening on ${running.url}`);
   log(`Data directory: ${running.appInstance.dataDir}`);
+
+  const platform = options.platform ?? process.platform;
+  if (shouldEnableTray({ argv, env, platform })) {
+    const startTrayImpl = options.startTrayImpl ?? startWindowsTray;
+    const trayHandle: TrayHandle = startTrayImpl({
+      url: running.url,
+      port: running.port,
+      dataDir: running.appInstance.dataDir,
+    });
+    running.registerTeardown(() => trayHandle.stop());
+  }
 
   if (!noOpen) {
     await openUrl(running.url);

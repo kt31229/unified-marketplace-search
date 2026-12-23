@@ -31,9 +31,11 @@ import { createPoshmarkAdapter } from './adapters/poshmark.ts';
 import type { ClockFn, FetchLike, MarketplaceAdapter, SleepFn } from './adapters/types.ts';
 import { BrowserSessionManager, type BrowserTransport } from './browser-session-manager.ts';
 import { type AppDatabase, openDatabase } from './db.ts';
-import { ensureBaseDirectories, getProfileDir, resolveDataDir } from './paths.ts';
+import { defaultOpenFolder, defaultOpenUrl } from './launch-helpers.ts';
+import { ensureBaseDirectories, getProfileDir, getServerLogPath, resolveDataDir } from './paths.ts';
 import { SearchOrchestrator } from './search-orchestrator.ts';
 import { type RawEbayCredentials, SecretsStore } from './secrets.ts';
+import { createServerLogger } from './server-logger.ts';
 import { ThumbnailCache } from './thumbnails.ts';
 import { VisionSidecarManager, type VisionSidecarTransport } from './vision-sidecar-manager.ts';
 import {
@@ -73,6 +75,9 @@ export interface CreateAppDeps {
   visionSidecarTransport?: VisionSidecarTransport;
   visionSidecarManager?: VisionSidecarManager;
   onShutdown?: () => Promise<void> | void;
+  appUrl?: () => string;
+  openUrl?: (url: string) => Promise<void> | void;
+  openFolder?: (folderPath: string) => Promise<void> | void;
   onOpenBrowserSession?: (marketplace: BrowserMarketplaceId, url?: string) => Promise<void> | void;
   onResetBrowserProfile?: (marketplace: BrowserMarketplaceId) => Promise<void> | void;
   isBrowserContextActive?: (marketplace: BrowserMarketplaceId) => boolean;
@@ -117,6 +122,7 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
 
   const database = openDatabase(dataDir);
   const secretsStore = new SecretsStore(dataDir, env);
+  const serverLogger = createServerLogger(getServerLogPath(dataDir), { clock: deps.clock });
   const thumbnailCache = new ThumbnailCache({
     dataDir,
     watchlist: database.watchlist,
@@ -133,6 +139,7 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
       transport: deps.browserTransport,
       idleTimeoutMs: deps.browserIdleTimeoutMs,
       clock: deps.clock,
+      onLog: (level, message) => serverLogger.log(level, 'browser', message),
     });
 
   const registerTeardown = (hook: TeardownHook) => {
@@ -221,7 +228,12 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
   const app = new Hono();
 
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, bindHost: '127.0.0.1' });
+    return c.json({
+      ok: true,
+      bindHost: '127.0.0.1',
+      logPath: serverLogger.logPath,
+      browserSessions: browserSessionManager.getSlotDiagnostics(),
+    });
   });
 
   app.get('/api/settings', (c) => {
@@ -706,9 +718,11 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
       }
       orchestrator.clearMarketplaceChallenge(mpParsed.data);
     } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'Failed to open browser session.';
+      serverLogger.log('error', 'api', `open-session failed for ${mpParsed.data}: ${errorMessage}`);
       return c.json(
         {
-          error: err instanceof Error ? err.message : 'Failed to open browser session.',
+          error: errorMessage,
           marketplace: mpParsed.data,
         },
         400,
@@ -741,6 +755,22 @@ export function createApp(deps: CreateAppDeps = {}): AppInstance {
       marketplace,
       ...buildSettingsResponse(),
     });
+  });
+
+  app.post('/api/system/open-app', async (c) => {
+    const targetUrl = deps.appUrl ? deps.appUrl() : new URL(c.req.url).origin;
+    const openUrl = deps.openUrl ?? defaultOpenUrl;
+    await openUrl(targetUrl);
+    return c.json({ ok: true, url: targetUrl });
+  });
+
+  app.post('/api/system/open-references-folder', async (c) => {
+    const settings = database.settings.getSettings();
+    const resolvedDir = resolveReferenceImagesDir(settings.referenceImagesDir);
+    fs.mkdirSync(resolvedDir, { recursive: true });
+    const openFolder = deps.openFolder ?? defaultOpenFolder;
+    await openFolder(resolvedDir);
+    return c.json({ ok: true, path: resolvedDir });
   });
 
   app.post('/api/system/shutdown', async (c) => {
